@@ -559,6 +559,124 @@ def b2b_fragment_cli(argv):
             results.append({'id':row['id'],'expected':expected,'variants':variants,'pass':all(v['result']==expected for v in variants)})
         return {'stats':stats,'rows':results}
 
+    # B2b.5: explicitly bounded TileCell -> MapBlock -> world query composition.
+    def c02_run(root, mh, rh, output):
+        root=pathlib.Path(root);output=pathlib.Path(output)
+        if output.exists():raise SystemExit('output already exists')
+        mraw=(root/'manifest.json').read_bytes();rraw=(root/'reference.json').read_bytes()
+        if F.sha(mraw)!=mh or F.sha(rraw)!=rh:raise SystemExit('input identity mismatch')
+        m=json.loads(mraw);refs=json.loads(rraw)
+        if m['schema']!='r0b-c02/1' or len(m['rows'])!=len(refs):raise ValueError('C02_MANIFEST')
+        F.PACKAGES.clear()
+        for name,desc in m['packages'].items():
+            b=(root/desc['file']).read_bytes()
+            if F.sha(b)!=desc['raw_sha256']:raise ValueError('PACKAGE_IDENTITY')
+            F.PACKAGES[name]=json.loads(b)
+        tiles=m['tiles'];scene=m['scenes']['cavity'];snapshot=F.sha(F.canonical(scene));N=m['map_block_edge_tiles']
+        if N!=10 or m['source_tile_voxels']!=[16,16,24] or scene['mode']!='world':raise ValueError('C02_DOMAIN')
+        roots={tuple(t['root']) for t in tiles}
+        if roots!={(x,y,0) for x in (-1,0) for y in (0,1)} or len(tiles)!=4:raise ValueError('C02_TILE_COVER')
+        for t in tiles:
+            if t['root']!=t['index'] or t['block']!=[t['index'][0]//N,t['index'][1]//N]:raise ValueError('C02_BLOCK_ADDRESS')
+        class TileLocal(Local):
+            def __init__(self,tile,layout):
+                self.scene=scene;self.ns='world';self.instances={i['id']:i for i in scene['instances']};self.leaves=[]
+                self.graph=self.compile(scene['expr']);self.planes=[sorted({b[k] for l in self.leaves for b in (l['lo'],l['hi'])}) for k in range(3)]
+                # Explicit cover proof for this admitted fixture, not a general clipping contract.
+                if any(not (a<ps[0]<=ps[-1]<b) for ps,a,b in zip(self.planes,(-1,0,0),(1,2,1))):raise ValueError('C02_COVER_INCOMPLETE')
+                self.step=Q(1);self.origin=[Q(0)]*3;self.R=[[1,0,0],[0,1,0],[0,0,1]]
+                self.tiles=[];self.patches=[];self.storage=[];self.samples=0;self.layout=layout;self.tile=tile
+                def subdivide(level,idx):
+                    refine=(layout=='fine' and level==0) or (layout=='mixed' and level==0 and sum(idx)%3!=0) or (layout=='mixed' and level==1 and sum(idx)%4==0)
+                    if refine:
+                        for bits in product((0,1),repeat=3):subdivide(level+1,tuple(2*a+b for a,b in zip(idx,bits)))
+                    else:self.tiles.append((level,idx))
+                subdivide(0,tuple(tile['root']))
+                for level,idx in self.tiles:self.extract_cube(level,idx)
+            def buckets(self,n):
+                out=[[] for _ in range(n**3)]
+                for k,p in enumerate(self.patches):
+                    mid=[(a+b)/2 for a,b in zip(p[3],p[4])]
+                    ix=[F.floor((a-b)*n) for a,b in zip(mid,self.tile['root'])]
+                    if any(not 0<=a<n for a in ix):raise ValueError('C02_PATCH_OWNERSHIP')
+                    out[(ix[0]*n+ix[1])*n+ix[2]].append(k)
+                return out
+            def replies(self,ray,groups):
+                o=list(map(Q,ray['o']));d=list(map(Q,ray['d']));near,far=map(Q,(ray['near'],ray['far']))
+                xs={k:v for k,p in enumerate(self.patches) if (v:=self.cross(p,o,d,near,far)) is not None}
+                result=[]
+                for n,buckets in groups.items():
+                    for rev in (False,True):
+                        hits=[(xs[k],self.patches[k]) for g in (reversed(buckets) if rev else buckets) for k in (reversed(g) if rev else g) if k in xs]
+                        if any(a<b for (a,b),p in hits):r={'status':'UNSUPPORTED_RAY_ON_SURFACE','hit':None}
+                        elif not hits:r={'status':'MISS','hit':None}
+                        else:
+                            t=min(a for (a,b),p in hits);p=[a+t*b for a,b in zip(o,d)]
+                            r={'status':'HIT','hit':self.certificate(t,p,[patch for (a,b),patch in hits if a==t])}
+                        result.append({'groups':n**3,'reverse':rev,'result':r})
+                return result
+        def witness_key(w):return (*w[:3],tuple(w[3]),tuple(w[4]),w[5],w[6][0],Q(w[6][1]),w[7])
+        # The reducer consumes only serialized replies, never graph, primitives or scalar fields.
+        def merge(replies):
+            if any(r['status']=='UNSUPPORTED_RAY_ON_SURFACE' for r in replies):return {'status':'UNSUPPORTED_RAY_ON_SURFACE','hit':None}
+            hits=[r['hit'] for r in replies if r['status']=='HIT']
+            if not hits:return {'status':'MISS','hit':None}
+            t=min(Q(h['t']) for h in hits);hits=[h for h in hits if Q(h['t'])==t]
+            point=hits[0]['point'];addresses=hits[0]['addresses'];sup={};ws={};owners=set()
+            for h in hits:
+                if h['point']!=point or h['addresses']!=addresses:raise ValueError('C02_HIT_IDENTITY')
+                for (a,x),sides in h['support']:sup.setdefault((a,Q(x)),set()).update(sides)
+                for w in h['zeroWitnessSet']:ws[witness_key(w)]=w
+                owners.update(tuple(w) for w in h['owners'])
+            support=[[[a,str(x)],sorted(s)] for (a,x),s in sorted(sup.items())]
+            witnesses=[ws[k] for k in sorted(ws)];active=[w for w in witnesses if (w[6][0],Q(w[6][1])) in sup]
+            key=[[snapshot,'world',support,active],point]
+            return {'status':'HIT','hit':dict(t=str(t),point=point,support=support,zeroWitnessSet=witnesses,boundaryPrimitiveId=active,owners=[list(w) for w in sorted(owners)],globalHitKey=key,addresses=addresses,boundaryFragmentId=[[key,a] for a in addresses])}
+        output.mkdir();stats={'cavity':{}};results=[{'id':r['id'],'expected':F.projection(v['reference']),'variants':[]} for r,v in zip(m['rows'],refs)]
+        if any(r['id']!=v['id'] for r,v in zip(m['rows'],refs)):raise ValueError('C02_ROW_IDENTITY')
+        ledger=[]
+        for layout in ('coarse','fine','mixed'):
+            paths=[];records=[];tiles_stats=[]
+            for tile in tiles:
+                c=TileLocal(tile,layout);groups={n:c.buckets(n) for n in (1,2,4)}
+                payload={'tile':tile,'layout':layout,'snapshot':snapshot,'rows':[{'id':r['id'],'variants':c.replies(r['ray'],groups)} for r in m['rows']]}
+                b=F.canonical(payload);path=output/(layout+'_'+tile['id'].replace(':','_')+'.json');path.write_bytes(b);paths.append((path,F.sha(b)))
+                rr=[wire_patch(p,k) for p,k in zip(c.patches,c.storage)];records.extend(rr)
+                tiles_stats.append({'tile':tile,'cells':len(c.tiles),'levels':{str(l):sum(k==l for k,_ in c.tiles) for l in range(3)},'patches':len(rr),'nonempty_groups':[sum(bool(g) for g in groups[n]) for n in (1,2,4)]})
+            # Read back actual bytes; block files are independently persisted before world reduction.
+            loaded=[]
+            for path,digest in paths:
+                b=path.read_bytes()
+                if F.sha(b)!=digest:raise ValueError('C02_TILE_PAYLOAD_IDENTITY')
+                loaded.append(json.loads(b))
+            blocks=[]
+            for block in sorted({tuple(t['block']) for t in tiles}):
+                children=[p for p in loaded if tuple(p['tile']['block'])==block]
+                block_rows=[]
+                for i,row in enumerate(m['rows']):
+                    variants=[]
+                    for j in range(6):
+                        ch=list(reversed(children)) if j%2 else children
+                        variants.append(merge([p['rows'][i]['variants'][j]['result'] for p in ch]))
+                    block_rows.append({'id':row['id'],'variants':variants})
+                payload={'block':list(block),'layout':layout,'snapshot':snapshot,'rows':block_rows};b=F.canonical(payload);path=output/(layout+'_block_'+'_'.join(map(str,block))+'.json');path.write_bytes(b);blocks.append((path,F.sha(b)))
+            readblocks=[]
+            for path,digest in blocks:
+                b=path.read_bytes()
+                if F.sha(b)!=digest:raise ValueError('C02_BLOCK_PAYLOAD_IDENTITY')
+                readblocks.append(json.loads(b))
+            for i,r in enumerate(results):
+                for j in range(6):
+                    bb=list(reversed(readblocks)) if j%2 else readblocks
+                    r['variants'].append({'layout':layout,'groups':(1,8,64)[j//2],'reverse':bool(j%2),'result':merge([p['rows'][i]['variants'][j] for p in bb])})
+            stats['cavity'][layout]=[{'namespace':'world','patch_records':records,'tiles':tiles_stats}]
+            ledger.extend({'file':p.name,'sha256':d} for p,d in paths+blocks)
+        for r in results:r['pass']=all(v['result']==r['expected'] for v in r['variants'])
+        report={'stats':stats,'rows':results,'payloads':ledger};b=F.canonical(report);(output/'report.json').write_bytes(b)
+        bad=[r['id'] for r in results if not r['pass']];print(json.dumps({'rows':len(results),'comparisons':sum(len(r['variants']) for r in results),'failed':bad,'sha256':F.sha(b),'payloads':len(ledger)}))
+        return int(bool(bad))
+
+    if len(argv)==5 and argv[0]=='c02':return c02_run(*argv[1:])
     if len(argv)!=5 or argv[0] not in ('global','local'):
         raise SystemExit('usage: python oracle.py {global|local} <inputs> <manifest-sha> <reference-sha> <output>')
     mode,root,mhash,rhash,output=argv
