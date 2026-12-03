@@ -297,3 +297,224 @@ export function paintTreeOptical(ctx,image,fit,yaw,pitch,zoom) {
     ctx.fillRect(ox+(i%32)*k,oy+Math.floor(i/32)*k,k,k);
   }
 }
+
+
+// G1: observed baked palette, bound to an optical hypothesis, not a new material
+// or a certificate for arbitrary FGM. Interval endpoints enclose each operation.
+// Unresolved events are never assigned a source color.
+const exact=v=>[v,v], widen=(a,b=a)=>[
+  a-(Math.abs(a)*2*Number.EPSILON+Number.MIN_VALUE),
+  b+(Math.abs(b)*2*Number.EPSILON+Number.MIN_VALUE)];
+const add=(a,b)=>widen(a[0]+b[0],a[1]+b[1]);
+const neg=a=>[-a[1],-a[0]], sub=(a,b)=>add(a,neg(b));
+function mul(a,b){const p=a.flatMap(x=>b.map(y=>x*y));return widen(Math.min(...p),Math.max(...p))}
+function div(a,b){return mul(a,widen(1/b[1],1/b[0]))}
+function sq(a){const x=a[0]**2,y=a[1]**2;return widen(a[0]<=0&&a[1]>=0?0:Math.min(x,y),Math.max(x,y))}
+const sum=a=>a.reduce(add,exact(0)), mid=a=>(a[0]+a[1])/2;
+const UNKNOWN={status:"UNRESOLVED"}, MISS={status:"MISS"};
+const SOURCE_D=[-1,-1,-1], L=128;
+function sourceOrigin(u,v){
+  const x=u-16,y=v-20;
+  return [L,L-x,L-x/2-y];
+}
+function intervalHit(s,o,d){
+  if(s.kind==="sphere"){
+    const q=o.map((x,i)=>sub(x,exact(s.center[i])));
+    const a=sum(d.map(x=>sq(exact(x)))),b=sum(q.map((x,i)=>mul(x,exact(d[i]))));
+    const c=sub(sum(q.map(sq)),sq(exact(s.radius)));
+    const k=sub(sq(b),mul(a,c));
+    if(k[1]<0)return MISS;
+    if(k[0]<=0||a[0]<=0)return UNKNOWN;
+    const root=widen(Math.sqrt(k[0]),Math.sqrt(k[1]));
+    const t=div(sub(neg(b),root),a),exit=div(add(neg(b),root),a);
+    if(exit[1]<0)return MISS;
+    if(t[0]<=0)return UNKNOWN;
+    return {status:"HIT",t};
+  }
+  let enter=[],leave=[];
+  for(let i=0;i<3;i++){
+    const lo=sub(exact(s.center[i]),exact(s.half[i])),hi=add(exact(s.center[i]),exact(s.half[i]));
+    if(d[i]===0){
+      if(o[i][1]<lo[0]||o[i][0]>hi[1])return MISS;
+      if(o[i][0]<=lo[1]||o[i][1]>=hi[0])return UNKNOWN;
+      continue;
+    }
+    const a=div(sub(lo,o[i]),exact(d[i])),b=div(sub(hi,o[i]),exact(d[i]));
+    enter.push({t:d[i]>0?a:b,axis:i,sign:d[i]>0?-1:1});
+    leave.push(d[i]>0?b:a);
+  }
+  if(!enter.length)return UNKNOWN;
+  const e=[Math.max(...enter.map(x=>x.t[0])),Math.max(...enter.map(x=>x.t[1]))];
+  const f=[Math.min(...leave.map(x=>x[0])),Math.min(...leave.map(x=>x[1]))];
+  if(e[0]>f[1]||f[1]<0)return MISS;
+  if(e[0]<=0||e[1]>=f[0])return UNKNOWN;
+  const face=enter.find(x=>enter.every(y=>x===y||x.t[0]>y.t[1]));
+  if(!face)return UNKNOWN;
+  return {status:"HIT",t:e,axis:face.axis,sign:face.sign};
+}
+// In the admitted union of convex bodies, an external ray's first regular
+// boundary is the unique earliest entry. No array-order owner at a tie.
+function firstInterval(shapes,o,d){
+  let hits=[];
+  for(let i=0;i<shapes.length;i++){
+    const h=intervalHit(shapes[i],o,d);
+    if(h.status==="UNRESOLVED")return UNKNOWN;
+    if(h.status==="HIT")hits.push({...h,owner:i});
+  }
+  if(!hits.length)return MISS;
+  const hit=hits.find(x=>hits.every(y=>x===y||x.t[1]<y.t[0]));
+  if(!hit)return UNKNOWN;
+  return {...hit,p:o.map((x,i)=>add(x,mul(exact(d[i]),hit.t)))};
+}
+export function observedRay(shapes,o,d){
+  if(!Array.isArray(shapes)||shapes.length<1||shapes.length>4||
+    o.length!==3||d.length!==3||![...o,...d].every(v=>Number.isFinite(v)&&Math.abs(v)<=512)||
+    d.every(v=>v===0)||shapes.some(s=>!["sphere","box"].includes(s.kind)||
+      !s.center?.every(v=>Number.isFinite(v)&&Math.abs(v)<=128)||
+      (s.kind==="sphere"?!(s.radius>0&&s.radius<=64):
+        !(s.half?.length===3&&s.half.every(v=>v>0&&v<=64)))))return {status:"UNSUPPORTED_DOMAIN"};
+  return firstInterval(shapes,o.map(exact),d);
+}
+function paletteAt(image,x,y){
+  const row=y+image.sprite.p_level;
+  if(x<0||x>=32||row<0||row>=40)return {status:"OUTSIDE"};
+  const index=image.indices[row*32+x];
+  return index?{status:"OBSERVED",index,rgb:image.sprite.palette_rgb8[index]}:{status:"TRANSPARENT",index:0};
+}
+// A current ray already identifies a unique regular point on a convex primitive.
+// Its outward orientation towards source proves it is that primitive's entry,
+// not its far side. Re-trace all other primitives through the *fractional* point.
+// Overlap of depth enclosures alone is NOT used as a proof of visibility.
+export function observedColor(image,shapes,hit){
+  if(hit.status!=="HIT")return {status:hit.status};
+  const s=shapes[hit.owner],p=hit.p;
+  const facing=s.kind==="sphere"?sum(p.map((x,i)=>sub(x,exact(s.center[i])))):exact(hit.sign);
+  if(facing[1]<=0)return {status:"HIDDEN"};
+  if(facing[0]<=0)return UNKNOWN;
+  const origin=p.map(x=>add(x,exact(L)));
+  const source=firstInterval(shapes,origin,SOURCE_D);
+  if(source.status!=="HIT")return UNKNOWN;
+  if(source.owner!==hit.owner)return {status:"HIDDEN"};
+  if(source.t[0]>L||source.t[1]<L)return UNKNOWN;
+  const u=add(exact(16),sub(p[0],p[1]));
+  const v=add(exact(20),sub(mul(add(p[0],p[1]),exact(.5)),p[2]));
+  const x=Math.floor(u[0]),y=Math.floor(v[0]);
+  if(x!==Math.floor(u[1])||y!==Math.floor(v[1]))return UNKNOWN;
+  return {...paletteAt(image,x,y),source:[x+image.sprite.anchor[0],y+image.sprite.anchor[1]+image.sprite.p_level],owner:hit.owner};
+}
+function sourceSample(image,shapes,x,y){
+  const hit=firstInterval(shapes,sourceOrigin(x+.5,y+.5).map(exact),SOURCE_D);
+  return hit.status==="HIT"?{...paletteAt(image,x,y),owner:hit.owner,hit}:hit;
+}
+function oldColor(fit,hit){
+  const shape=fit.shapes[hit.owner];
+  const n=shape.kind==="sphere"?hit.p.map((p,i)=>(mid(p)-shape.center[i])/shape.radius):
+    [0,1,2].map(i=>i===hit.axis?hit.sign:0);
+  const shade=.42+.58*Math.max(0,-.4*n[0]+.3*n[1]+.85*n[2]);
+  return fit.palette[shape.material].map(v=>Math.round(v*shade));
+}
+export function surfaceComparison(image,fit){
+  const map=new Map();
+  for(const [x,y] of fit.predicted)map.set(opKey(x,y),{x,y,p:true,o:false});
+  for(const [a,b,f] of image.pixels)if(f&2){
+    const x=a-fit.origin[0],y=b-fit.origin[1],key=opKey(x,y);
+    const row=map.get(key)??{x,y,p:false,o:false};row.o=true;map.set(key,row);
+  }
+  const counts={union:map.size,observed:0,predicted:0,common:0,bound:0,missing:0,
+    extra:0,unresolved:0,outside:0,transparent:0,mismatch:0};
+  let oldError=0,newError=0;
+  for(const row of map.values()){
+    const {x,y,p,o}=row;
+    counts.observed+=+o;counts.predicted+=+p;counts.common+=+(p&&o);
+    counts.missing+=+(!p&&o);counts.extra+=+(p&&!o);
+    const orig=paletteAt(image,x,y);row.original=orig.rgb??null;
+    const sample=sourceSample(image,fit.shapes,x,y);
+    row.owner=sample.owner??null;row.index=sample.index??null;
+    row.status=!p?"MISSING":sample.status;
+    if(sample.status==="UNRESOLVED"){counts.unresolved++;row.status="UNRESOLVED"}
+    else if((sample.status==="MISS")===p){counts.mismatch++;row.status="UNRESOLVED"}
+    if(p&&sample.status==="OUTSIDE")counts.outside++;
+    if(p&&sample.status==="TRANSPARENT")counts.transparent++;
+    row.color=null;row.old=null;let oe=1,ne=1;
+    if(p&&sample.hit){
+      row.old=oldColor(fit,sample.hit);
+      if(o&&orig.rgb)oe=row.old.reduce((n,v,i)=>n+Math.abs(v-orig.rgb[i]),0)/765;
+      if(o&&sample.status==="OBSERVED"&&orig.rgb){
+        row.color=sample.rgb;counts.bound++;
+        ne=row.color.reduce((n,v,i)=>n+Math.abs(v-orig.rgb[i]),0)/765;
+      }
+    }
+    oldError+=oe;newError+=ne;
+  }
+  return {rows:[...map.values()],counts,oldError:map.size?oldError/map.size:null,
+    newError:map.size?newError/map.size:null};
+}
+export async function surfaceRecipe(fit,image,model,proof,binding){
+  return JSON.stringify({schema:"fgm-op2-observed-surface/1",algorithm:"projected-visible-palette/1",
+    modelSha256:await sha256(model),observationSha256:proof.r05_visual_sha256,
+    loftSha256:proof.model_sha256,paletteSha256:await sha256(JSON.stringify(image.sprite.palette_rgb8)),
+    binding,parameters:fit.params});
+}
+const surfaceColors={HIDDEN:[75,88,108],UNRESOLVED:[212,156,79],OUTSIDE:[133,106,164],
+  TRANSPARENT:[91,124,145],MISS:[16,27,43],UNSUPPORTED_DOMAIN:[212,156,79]};
+const rgbStyle=rgb=>"rgb("+rgb.join(",")+")";
+export function paintSurfaceComparison(ctx,image,fit,comparison,errorMode=false){
+  const {width:w,height:h}=ctx.canvas;
+  const minX=Math.min(0,...comparison.rows.map(p=>p.x)),maxX=Math.max(32,...comparison.rows.map(p=>p.x+1));
+  const minY=Math.min(-image.sprite.p_level,...comparison.rows.map(p=>p.y));
+  const maxY=Math.max(40-image.sprite.p_level,...comparison.rows.map(p=>p.y+1));
+  const panel=Math.floor(w/3),scale=Math.max(1,Math.floor(Math.min((panel-12)/(maxX-minX),(h-56)/(maxY-minY))));
+  const baseY=Math.floor((h-28-(maxY-minY)*scale)/2)+28-minY*scale;
+  const origins=[0,1,2].map(i=>i*panel+Math.floor((panel-(maxX-minX)*scale)/2)-minX*scale);
+  const titles=["Оригинал R04","Геометрия 1.33",errorMode?"Карта ошибок":"Цвет оригинала"];
+  ctx.font="15px system-ui";ctx.textAlign="center";ctx.fillStyle="#bed0e0";
+  titles.forEach((s,i)=>ctx.fillText(s,(i+.5)*panel,20));
+  for(const row of comparison.rows){
+    const {x,y}=row;
+    const err=row.status==="UNRESOLVED"?surfaceColors.UNRESOLVED:!row.p?[255,188,107]:!row.o?[102,218,255]:row.color?[159,223,163]:surfaceColors.HIDDEN;
+    const vals=[row.original,row.old??(row.p?surfaceColors.UNRESOLVED:null),
+      errorMode?err:row.color??(row.p?surfaceColors[row.status]??surfaceColors.UNRESOLVED:null)];
+    for(let i=0;i<3;i++)if(vals[i]){
+      ctx.fillStyle=rgbStyle(vals[i]);ctx.fillRect(origins[i]+x*scale,baseY+y*scale,scale,scale);
+    }
+  }
+  return (x,y)=>{
+    const i=Math.floor(x/panel);if(i<0||i>2)return null;
+    const a=Math.floor((x-origins[i])/scale),b=Math.floor((y-baseY)/scale);
+    const row=comparison.rows.find(p=>p.x===a&&p.y===b);
+    return row?{status:row.status,owner:row.owner,index:row.index,
+      source:[a+fit.origin[0],b+fit.origin[1]]}:null;
+  };
+}
+export function surfaceCamera(fit,yaw,pitch,zoom,w=280,h=210){
+  const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  for(const s of fit.shapes)for(let i=0;i<3;i++){
+    const r=s.kind==="sphere"?s.radius:s.half[i];
+    lo[i]=Math.min(lo[i],s.center[i]-r);hi[i]=Math.max(hi[i],s.center[i]+r);
+  }
+  const focus=lo.map((x,i)=>(x+hi[i])/2),extent=Math.hypot(...lo.map((x,i)=>hi[i]-x));
+  const c=Math.cos(yaw),s=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  const right=[c,-s,0],down=[s*sp,c*sp,-cp],forward=[s*cp,c*cp,sp],d=forward.map(x=>-x);
+  const scale=extent/(Math.min(w,h)*.82*zoom);
+  return (x,y)=>{
+    const a=(x+.5-w/2)*scale,b=(y+.5-h/2)*scale;
+    return {o:focus.map((v,i)=>v+right[i]*a+down[i]*b+forward[i]*(extent+1)),d};
+  };
+}
+export function paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,provenance=false){
+  const w=280,h=210,camera=surfaceCamera(fit,yaw,pitch,zoom,w,h);
+  const at=(x,y)=>{
+    const {o,d}=camera(x,y);
+    return observedColor(image,fit.shapes,firstInterval(fit.shapes,o.map(exact),d));
+  };
+  const raster=document.createElement("canvas");raster.width=w;raster.height=h;
+  const rc=raster.getContext("2d"),im=rc.createImageData(w,h);
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const s=at(x,y),rgb=s.status==="OBSERVED"?(provenance?[159,223,163]:s.rgb):
+      surfaceColors[s.status]??surfaceColors.UNRESOLVED;
+    im.data.set([...rgb,255],4*(y*w+x));
+  }
+  rc.putImageData(im,0,0);ctx.imageSmoothingEnabled=false;
+  ctx.drawImage(raster,0,0,ctx.canvas.width,ctx.canvas.height);
+  return (x,y)=>at(Math.floor(x*w/ctx.canvas.width),Math.floor(y*h/ctx.canvas.height));
+}

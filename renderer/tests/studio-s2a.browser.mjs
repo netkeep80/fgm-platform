@@ -270,9 +270,13 @@ try{
   await page.locator("#part").selectOption("object");
   await page.locator("#run").click();await waitState("COMPLETED");
   const op2Baseline=await page.locator("#metrics").textContent();
+  assert.equal(await page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED");
   await page.locator("#op2-fit").click();
   await page.waitForFunction(()=>document.querySelector("#op2-status").dataset.state==="OP2_READY");
-  assert.equal(await view.inputValue(),"optical");
+  assert.equal(await view.inputValue(),"optical-r05");
+  assert.match(await page.locator("#op2-status").textContent(),/полная RGB-ошибка/);
+  const exactR05=await page.locator("#preview").evaluate(c=>c.toDataURL());
+  await view.selectOption("optical-color");
   assert.equal(await page.locator("#op2-export").isEnabled(),true);
   assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
   assert.equal(await page.locator("#downloads button").count(),4);
@@ -282,10 +286,16 @@ try{
   await page.mouse.move(rect.x+rect.width*.6+60,rect.y+rect.height*.5+25);await page.mouse.up();
   const rotated=await preview.evaluate(c=>c.toDataURL());assert.notEqual(rotated,beforeOptical);
   await page.mouse.wheel(0,-150);await page.waitForFunction(old=>document.querySelector("#preview").toDataURL()!==old,rotated);
+  await view.selectOption("optical-origin");assert.notEqual(await preview.evaluate(c=>c.toDataURL()),rotated);
+  await page.locator("#op2-r05").click();assert.equal(await view.inputValue(),"optical-r05");
+  assert.equal(await preview.evaluate(c=>c.toDataURL()),exactR05);
+  await view.selectOption("optical-error");assert.ok(await pixelsWithColor(green)>0);
+  assert.equal(await page.locator("#op2-recipe-save").isEnabled(),true);
   await view.selectOption("optical-compare");assert.ok(await pixelsWithColor(green)>0);
   await view.selectOption("original");assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
   await page.locator("#sprite-dataset").fill("UNKNOWN");
   assert.equal(await page.locator("#op2-export").isDisabled(),true);
+  assert.equal(await page.locator("#op2-recipe-save").isDisabled(),true);
   assert.equal(await page.locator('#view-mode option[value="optical"]').isDisabled(),true);
   // Restore the pre-OP2 test presentation state for the next historical case.
   await view.selectOption("overlay");

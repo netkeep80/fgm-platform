@@ -20,7 +20,7 @@ button.primary{background:#176b50;border-color:#45a084}button:disabled{opacity:.
 .row{display:flex;align-items:center;gap:8px}.row>*{flex:1;min-width:0}
 #view{display:flex;flex-direction:column;min-width:0;background:#101b2b}
 canvas{display:block;width:100%;min-height:320px;flex:1;max-height:75vh;object-fit:contain;image-rendering:pixelated}
-canvas[data-mode=mesh],canvas[data-mode=optical],#whole-preview{cursor:grab;image-rendering:auto}canvas[hidden]{display:none}
+canvas[data-mode=mesh],canvas[data-mode=optical],canvas[data-mode=optical-color],canvas[data-mode=optical-origin],#whole-preview{cursor:grab;image-rendering:auto}canvas[hidden]{display:none}
 #view-toolbar{display:flex;gap:12px;align-items:center;padding:12px 16px;border-bottom:1px solid #405369}
 #view-toolbar label{margin:0}
 #view-mode{width:auto;max-width:100%}
@@ -272,7 +272,11 @@ body:not([data-workspace=map]) #battlescape-panel{display:none}
 <option value="difference">Разница</option>
 <option value="collision">Коллизии</option>
 <option value="mesh">Свободный вид OBJ (LOFT)</option>
-<option value="optical" disabled>Оптика · свободный вид</option>
+<option value="optical" disabled>Оптика · геометрия 1.33</option>
+<option value="optical-color" disabled>Оптика · цвет оригинала (вращение)</option>
+<option value="optical-origin" disabled>Оптика · происхождение (вращение)</option>
+<option value="optical-r05" disabled>Оптика · исходная проекция R05</option>
+<option value="optical-error" disabled>Оптика · карта ошибок R05</option>
 <option value="optical-compare" disabled>Оптика · сравнение силуэта</option>
 </select></div>
 <section id="mapblock-inspector" hidden aria-labelledby="mapblock-view-heading">
@@ -311,7 +315,9 @@ body:not([data-workspace=map]) #battlescape-panel{display:none}
 <section id="studio-workspace-placeholder" role="status" aria-live="polite" hidden><h2 id="studio-workspace-heading">Режим пока недоступен</h2><p id="studio-workspace-description">Выберите рабочее пространство.</p></section>
 <div id="u5-viewport-pair" aria-label="Source и FGM, раздельные подтверждённые контексты">
 <section id="u5-source-pane" class="u5-pane"><h2>Источник · одноклеточный R05 / OBJ</h2>
-<div class="row"><button id="op2-fit" type="button" disabled>Построить оптическое дерево</button><button id="op2-export" type="button" disabled>Сохранить FGM-гипотезу</button></div>
+<div class="row"><button id="op2-fit" type="button" disabled>Выбрать гипотезу: дерево (вручную)</button><button id="op2-export" type="button" disabled>Сохранить FGM-гипотезу</button></div>
+<div class="row"><button id="op2-r05" type="button" disabled>Вернуться к R05</button><button id="op2-recipe-save" type="button" disabled>Сохранить рецепт цвета</button><label for="op2-recipe-load">Открыть рецепт (тот же источник)</label><input id="op2-recipe-load" type="file" accept=".json,application/json" disabled></div>
+<p id="op2-inspect" role="status" class="muted"></p>
 <p id="op2-status" role="status" data-state="NO_SOURCE" class="muted">OP2 · Сначала реконструируйте исходную часть «Объект».</p>
 <canvas id="preview" width="840" height="630" aria-label="Сравнение реконструкции R05" aria-describedby="hint"></canvas>
 <p id="u5-source-capability" role="status" class="muted">NO_VERIFIED_VIEW</p></section>

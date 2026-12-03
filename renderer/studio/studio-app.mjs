@@ -1,6 +1,6 @@
 // R02/R03/R04/R05/R06/C05 execute in pinned WASM.
 import { syntheticFixture } from "./synthetic.mjs";
-import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical } from "./r05-view.mjs";
+import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical } from "./r05-view.mjs";
 import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker, verifyCatalogThumbnails, paintCatalogSprite } from "./ufo-catalog.mjs";
 const CORE = "ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const MAX = 4 * 1024 * 1024, CHUNK = 16384;
@@ -16,11 +16,13 @@ const thumbnailPicker = new ElementSpritePicker({
   onChoose:()=>elementMenu.dispatchEvent(new Event("change",{bubbles:true}))
 });
 let yaw = -0.78, pitch = .57, zoom = 1, mesh = null, drag = null, observation = null;
-let op2Fit=null,op2Package=null;
-const op2Free=()=>modeControl.value==="optical";
-const op2Mode=()=>op2Free()||modeControl.value==="optical-compare";
+let op2Fit=null,op2Package=null,op2Recipe=null,op2Comparison=null,op2Inspect=null,op2Binding=null;
+const op2Free=()=>["optical","optical-color","optical-origin"].includes(modeControl.value);
+const op2Mode=()=>modeControl.value.startsWith("optical");
 function op2Reset(){
-  op2Fit=null;op2Package=null;
+  op2Fit=null;op2Package=null;op2Recipe=null;op2Comparison=null;op2Inspect=null;op2Binding=null;
+  $("op2-recipe-save").disabled=true;$("op2-recipe-load").disabled=true;$("op2-recipe-load").value="";
+  $("op2-r05").disabled=true;$("op2-inspect").textContent="";
   $("op2-fit").disabled=true;$("op2-export").disabled=true;
   for(const option of modeControl.options)if(option.value.startsWith("optical"))option.disabled=true;
   if(op2Mode())modeControl.value="overlay";
@@ -36,7 +38,11 @@ const hints = {
   collision: "Проекция игровой LOFT-занятости на плоскость R05. Пурпурный отмечает пиксели, покрытые занятыми вокселями.",
   mesh: "Диагностический вид сетки OBJ. Мышью вращайте, колесом изменяйте масштаб.",
   optical: "OP2 · Оптическая гипотеза дерева. Мышью вращайте, колесом изменяйте масштаб. Скрытая форма и освещение не восстановлены из оригинала.",
-  "optical-compare": "OP2 · Силуэт гипотезы в R05: зелёный — совпадение, голубой — лишнее, янтарный — недостающее."
+  "optical-compare": "OP2 · Силуэт гипотезы в R05: зелёный — совпадение, голубой — лишнее, янтарный — недостающее.",
+  "optical-color":"Цвет оригинала без повторного освещения. Серый — скрытая сторона; охра — неоднозначность; лиловый — вне кадра; голубовато-серый — прозрачный пиксель. Мышь — вращение, колесо — масштаб.",
+  "optical-origin":"Происхождение: зелёный — условная привязка наблюдения; серый — скрытая сторона; охра — неоднозначность; лиловый — вне кадра; голубовато-серый — прозрачность.",
+  "optical-r05":"Оригинал, геометрия 1.33 и цветная гипотеза в одной исходной проекции, одинаковый масштаб и якорь.",
+  "optical-error":"Янтарный — нет поверхности, голубой — лишняя форма, зелёный — цвет привязан, охра — неопределённость."
 };
 const validId = s => /^[A-Za-z0-9_-]{1,48}$/.test(s);
 const setState = (state, message) => {
@@ -680,7 +686,13 @@ async function execute() {
     const nextMesh=loadObj(final.result.preview);
     if(runEpoch!==generation)throw Error("E_STUDIO_CANCELLED");
     result=final.result;mesh=nextMesh;observation=visual;
-    $("op2-fit").disabled=spec.parameters.part!=="object"||visual.sprite.right_half;
+    const eligible=spec.parameters.part==="object"&&!visual.sprite.right_half&&visual.sprite.p_level<=64;
+    $("op2-fit").disabled=!eligible;$("op2-recipe-load").disabled=!eligible;
+    op2Binding={source:report.source,tile:report.tile,sourcePartRef:selectedPlacement?.sourcePartRef??null,
+      sourceDigest:selectedPlacement?inspectedMap?.sourceDigest??null:null,frameSlot:spec.parameters.frameSlot,
+      paletteIndex:spec.parameters.paletteIndex};
+    $("op2-status").dataset.state=eligible?"FORM_UNSELECTED":"UNSUPPORTED";
+    $("op2-status").textContent=eligible?"Форма не выбрана. Дерево — ручная сравнительная гипотеза, не распознавание класса.":"OP2 · Нужен полный кадр части «Объект» в допустимом диапазоне P_Level.";
     $("metrics").textContent=JSON.stringify({
       runId:started.runId,source:report.source,part:spec.parameters.part,tile:report.tile,
       sourcePartRef:selectedPlacement?.sourcePartRef??null,
@@ -742,13 +754,18 @@ function loadObj(obj) {
 function paint() {
   const w=view.width,h=view.height;
   const mode=modeControl.value;
+  op2Inspect=null;$("op2-inspect").textContent="";
   view.dataset.mode=mode;
   view.setAttribute("aria-label",modeControl.selectedOptions[0].textContent);
   $("hint").textContent=hints[mode]+(observation?.sprite.right_half && ["overlay","difference"].includes(mode)
     ? " Для этой части сравнивается правая половина исходного кадра." : "");
   context.fillStyle="#101b2b";context.fillRect(0,0,w,h);
   if(op2Mode()&&op2Fit&&observation){
-    if(op2Free())paintTreeOptical(context,observation,op2Fit,yaw,pitch,zoom);
+    if(mode==="optical")paintTreeOptical(context,observation,op2Fit,yaw,pitch,zoom);
+    else if(mode==="optical-color"||mode==="optical-origin")
+      op2Inspect=paintObservedOptical(context,observation,op2Fit,yaw,pitch,zoom,mode==="optical-origin");
+    else if(mode==="optical-r05"||mode==="optical-error")
+      op2Inspect=paintSurfaceComparison(context,observation,op2Fit,op2Comparison,mode==="optical-error");
     else paintTreeComparison(context,observation,op2Fit);
     return;
   }
@@ -787,28 +804,58 @@ view.addEventListener("pointermove",e=>{if(!drag)return;yaw+=(e.clientX-drag.x)*
 view.addEventListener("pointerup",()=>drag=null);
 view.addEventListener("pointercancel",()=>drag=null);
 view.addEventListener("wheel",e=>{if(modeControl.value!=="mesh"&&!op2Free())return;e.preventDefault();zoom=Math.max(.3,Math.min(4,zoom*(e.deltaY>0?.91:1.1)));paint()},{passive:false});
-$("op2-fit").addEventListener("click",async()=>{
+async function activateOp2(file=null){
   if(!observation||!result||$("op2-fit").disabled)return;
-  const epoch=generation,pack=result,image=observation;
-  $("op2-fit").disabled=true;$("op2-export").disabled=true;
+  const epoch=generation,pack=result,image=observation,binding=op2Binding;
+  $("op2-fit").disabled=true;$("op2-export").disabled=true;$("op2-recipe-load").disabled=true;
+  $("op2-recipe-save").disabled=true;
   try{
     const fit=fitTreeOptical(image),proof=JSON.parse(pack.proof);
     const model=await opticalTreePackage(fit,proof.r05_visual_sha256,proof.model_sha256);
+    const recipe=await surfaceRecipe(fit,image,model,proof,binding);
+    if(file&&(file.size>16384||await file.text()!==recipe))throw Error("E_OP2_RECIPE_SOURCE");
     if(epoch!==generation||pack!==result)return;
-    op2Fit=fit;op2Package=model;
+    const comparison=surfaceComparison(image,fit);
+    op2Fit=fit;op2Package=model;op2Recipe=recipe;op2Comparison=comparison;
     for(const option of modeControl.options)if(option.value.startsWith("optical"))option.disabled=false;
-    yaw=-.78;pitch=.57;zoom=1;modeControl.value="optical";
+    yaw=Math.PI/4;pitch=Math.asin(1/Math.sqrt(3));zoom=1;modeControl.value="optical-r05";
     const iou=s=>(100*s.common/s.union).toFixed(1)+"%";
     $("op2-status").dataset.state="OP2_READY";
     $("op2-status").textContent="OP2_READY · LOFT "+iou(fit.baseline)+" → оптика "+iou(fit.score)+
       " · "+fit.attempts+" гипотез · 1 ствол + 3 сферы. "+(fit.score.common*fit.baseline.union<fit.baseline.common*fit.score.union?
       "Силуэт хуже LOFT. ":"")+"Форма с обратной стороны неизвестна.";
-    $("op2-export").disabled=false;paint();u5PublishSource();
+    const c=comparison.counts;
+    $("op2-status").textContent+=" · Цвет: "+c.bound+"/"+c.observed+" · пропуск "+c.missing+
+      " · лишнее "+c.extra+" · неопределённо "+c.unresolved+" · вне кадра "+c.outside+
+      " · прозрачность "+c.transparent+" · расхождение границы "+c.mismatch+
+      " · полная RGB-ошибка "+(100*comparison.oldError).toFixed(1)+"% → "+(100*comparison.newError).toFixed(1)+"%.";
+    $("op2-export").disabled=false;$("op2-recipe-save").disabled=false;$("op2-r05").disabled=false;paint();u5PublishSource();
   }catch(error){
     if(epoch!==generation||pack!==result)return;
-    op2Reset();$("op2-status").dataset.state="OP2_ERROR";
+    op2Reset();op2Binding=binding;$("op2-status").dataset.state="OP2_ERROR";
     $("op2-status").textContent="OP2_ERROR · "+error.message;paint();u5PublishSource();
-  }finally{if(epoch===generation&&pack===result)$("op2-fit").disabled=false}
+  }finally{if(epoch===generation&&pack===result){$("op2-fit").disabled=false;$("op2-recipe-load").disabled=false;$("op2-recipe-load").value=""}}
+}
+$("op2-fit").addEventListener("click",()=>void activateOp2());
+$("op2-recipe-load").addEventListener("change",()=>{const f=$("op2-recipe-load").files[0];if(f)void activateOp2(f)});
+$("op2-r05").addEventListener("click",()=>{
+  if(!op2Fit)return;
+  yaw=Math.PI/4;pitch=Math.asin(1/Math.sqrt(3));zoom=1;modeControl.value="optical-r05";paint();u5PublishSource();
+});
+$("op2-recipe-save").addEventListener("click",()=>{
+  if(!op2Recipe||!result)return;
+  const url=URL.createObjectURL(new Blob([op2Recipe],{type:"application/json"}));
+  const a=document.createElement("a");a.href=url;a.download="op2-surface-recipe.json";a.click();
+  setTimeout(()=>URL.revokeObjectURL(url),500);
+});
+view.addEventListener("click",e=>{
+  if(!op2Inspect)return;
+  const rect=view.getBoundingClientRect();
+  const s=op2Inspect((e.clientX-rect.x)*view.width/rect.width,(e.clientY-rect.y)*view.height/rect.height);
+  $("op2-inspect").textContent=s?[
+    s.status,s.owner==null?"":"part_"+s.owner,s.source?"R05 "+s.source.join(", "):"",
+    s.index==null?"":"индекс "+s.index,"банк "+(op2Binding?.paletteIndex??"не указан")
+  ].filter(Boolean).join(" · "):"Нет привязки.";
 });
 $("op2-export").addEventListener("click",()=>{
   if(!op2Package||!result)return;

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -99,4 +99,84 @@ test("OP2 deterministic optical proposal and exact independent dimetric ray chec
   const corrupt={...image,indices:image.indices.slice()};corrupt.indices[0]=1;
   assert.throws(()=>fitTreeOptical(corrupt),/E_OP2_MASK_BINDING/);
   assert.throws(()=>fitTreeOptical({...image,pixels:[],indices:new Uint8Array(1280)}),/E_OP2_SMALL_MASK/);
+});
+
+
+test("G1 source side, ordered convex events, rear rejection and ambiguous ties",()=>{
+  const image={sprite:{p_level:0,anchor:[0,0],palette_rgb8:Array.from({length:256},(_,i)=>[i,0,255-i])},indices:new Uint8Array(1280).fill(17)};
+  const front={kind:"sphere",center:[10,10,10],radius:1},back={kind:"sphere",center:[6,6,6],radius:1};
+  for(const shapes of [[front,back],[back,front]]){
+    const hit=observedRay(shapes,[128,128,128],[-1,-1,-1]);
+    assert.equal(hit.status,"HIT");assert.equal(shapes[hit.owner],front);
+    const expected=128-10-1/Math.sqrt(3);
+    assert.ok(hit.t[0]<=expected&&hit.t[1]>=expected);
+    const rear=observedRay(shapes,[-128,-128,-128],[1,1,1]);
+    assert.equal(shapes[rear.owner],back);
+    assert.equal(observedColor(image,shapes,rear).status,"HIDDEN");
+  }
+  assert.equal(observedRay([front,{...front}],[128,128,128],[-1,-1,-1]).status,"UNRESOLVED");
+  const box={kind:"box",center:[8,8,8],half:[2,2,2]};
+  const a=observedRay([box],[128,127,127],[-1,-1,-1]);
+  assert.equal(a.status,"HIT");assert.equal(a.axis,0);assert.equal(a.sign,1);
+  assert.ok(a.p[0][0]<=10&&a.p[0][1]>=10);
+  const rear=observedRay([box],[-128,-127,-127],[1,1,1]);
+  assert.equal(observedColor(image,[box],rear).status,"HIDDEN");
+  assert.equal(observedRay([box],[128,128,128],[-1,-1,-1]).status,"UNRESOLVED");
+  assert.equal(observedRay([box],[128,112,101],[-1,-1,-1]).status,"MISS");
+});
+test("G1 striped panels preserve color arrangement and full OP2a denominator",async()=>{
+  const make=swap=>{
+    const sprite={right_half:false,p_level:0,anchor:[0,0],palette_rgb8:Array.from({length:256},(_,i)=>i===1?[200,30,10]:[20,90,210])};
+    const image={sprite,indices:new Uint8Array(1280),pixels:[]};
+    for(let y=8;y<32;y++)for(let x=6;x<26;x++){
+      if(x>=12&&x<20&&y>=14&&y<26)continue;
+      image.indices[y*32+x]=1+((x%2)^swap);image.pixels.push([x,y,2]);
+    }
+    return image;
+  };
+  const a=make(0),b=make(1),fa=fitTreeOptical(a),fb=fitTreeOptical(b);
+  assert.deepEqual(fa,fb);
+  const ca=surfaceComparison(a,fa),cb=surfaceComparison(b,fb);
+  assert.deepEqual(ca.counts,cb.counts);
+  assert.equal(ca.counts.observed,384);assert.equal(ca.counts.union,fa.score.union);
+  assert.equal(ca.counts.predicted,fa.score.predicted);assert.equal(ca.counts.common,fa.score.common);
+  assert.equal(ca.counts.mismatch,0);assert.ok(ca.counts.bound>0);
+  assert.ok(ca.newError<ca.oldError);
+  for(let i=0;i<ca.rows.length;i++)if(ca.rows[i].color){
+    assert.notDeepEqual(ca.rows[i].color,cb.rows[i].color);
+    assert.deepEqual(ca.rows[i].color,ca.rows[i].original);
+  }
+  const proof={r05_visual_sha256:"1".repeat(64),model_sha256:"2".repeat(64)};
+  const recipe=await surfaceRecipe(fa,a,"model",proof,{tile:[1,1,0]});
+  assert.equal(await surfaceRecipe(fa,a,"model",proof,{tile:[1,1,0]}),recipe);
+  assert.notEqual(await surfaceRecipe(fa,a,"model",proof,{tile:[1,2,0]}),recipe);
+  const changed={...a,sprite:{...a.sprite,palette_rgb8:a.sprite.palette_rgb8.map(x=>[...x].reverse())}};
+  assert.notEqual(await surfaceRecipe(fa,changed,"model",proof,{tile:[1,1,0]}),recipe);
+});
+test("G1 fixed projected color and occlusion during orthographic orbit",()=>{
+  const image={sprite:{p_level:0,anchor:[0,0],palette_rgb8:Array.from({length:256},(_,i)=>[i,0,255-i])},
+    indices:Uint8Array.from({length:1280},(_,i)=>1+i%254)};
+  const sphere={kind:"sphere",center:[8,8,8],radius:3},fit={shapes:[sphere]};
+  let colored=0,hidden=0;
+  for(const angle of [0,-15,15,-45,45,90,180])for(const zoom of [1,2,4]){
+    const ray=surfaceCamera(fit,Math.PI/4+angle*Math.PI/180,Math.asin(1/Math.sqrt(3)),zoom,40,30);
+    for(let y=0;y<30;y+=3)for(let x=0;x<40;x+=3){
+      const {o,d}=ray(x,y),q=o.map((v,i)=>v-sphere.center[i]);
+      const A=d.reduce((n,v)=>n+v*v,0),B=q.reduce((n,v,i)=>n+v*d[i],0),C=q.reduce((n,v)=>n+v*v,0)-9;
+      const K=B*B-A*C,hit=observedRay(fit.shapes,o,d);
+      if(K< -1e-8){assert.equal(hit.status,"MISS");continue}
+      if(K<=1e-8)continue;
+      const t=(-B-Math.sqrt(K))/A;
+      assert.equal(hit.status,"HIT");assert.ok(hit.t[0]<=t&&t<=hit.t[1]);
+      const p=o.map((v,i)=>v+t*d[i]),facing=p.reduce((n,v,i)=>n+v-sphere.center[i],0);
+      const u=16+p[0]-p[1],v=20+(p[0]+p[1])/2-p[2];
+      const result=observedColor(image,fit.shapes,hit);
+      if(facing< -1e-8){assert.equal(result.status,"HIDDEN");hidden++;continue}
+      if(facing<1e-8||Math.abs(u-Math.round(u))<1e-8||Math.abs(v-Math.round(v))<1e-8)continue;
+      const i=image.indices[Math.floor(v)*32+Math.floor(u)];
+      assert.equal(result.status,"OBSERVED");assert.equal(result.index,i);
+      assert.deepEqual(result.rgb,image.sprite.palette_rgb8[i]);colored++;
+    }
+  }
+  assert.ok(colored>100&&hidden>100);
 });
