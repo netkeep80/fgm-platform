@@ -403,12 +403,44 @@ def b2b_fragment_cli(argv):
     def rank(w):return -w[3],w[0],w[1]
     FIELDS=['t','point','support','zeroWitnessSet','boundaryPrimitiveId','owners','globalHitKey','addresses','boundaryFragmentId']
     def projection(r):return {'status':r['status'],'hit':{k:r['hit'][k] for k in FIELDS} if r['hit'] else None}
+    # Replay integrity is independent of geometry and must also run under -O.
+    def replay_ids(rows):
+        if not isinstance(rows,list) or not rows:
+            raise ValueError('REPLAY_EMPTY_ROWS')
+        ids=[r.get('id') if isinstance(r,dict) else None for r in rows]
+        if any(not isinstance(i,str) or not i for i in ids):
+            raise ValueError('REPLAY_INVALID_ID')
+        if len(set(ids))!=len(ids):raise ValueError('REPLAY_DUPLICATE_ID')
+        return ids
+    def replay_inputs(rows,refs):
+        ids=replay_ids(rows);refids=replay_ids(refs)
+        if len(ids)!=len(refids):raise ValueError('REPLAY_ROW_COUNT')
+        if ids!=refids:raise ValueError('REPLAY_ROW_IDENTITY')
+        return ids
+    def replay_outputs(rows,ids,refs,mode):
+        if replay_ids(rows)!=ids:raise ValueError('REPLAY_OUTPUT_ROWS')
+        layouts=('coarse','fine','mixed');groups=(1,8,64)
+        keys={'global':('groups','reverse'),'local':('layout','reverse'),
+              'c02':('layout','groups','reverse')}[mode]
+        axes={'global':(groups,(False,True)), 'local':(layouts,(False,True)),
+              'c02':(layouts,groups,(False,True))}[mode]
+        want=list(product(*axes))
+        for row,ref in zip(rows,refs,strict=True):
+            variants=row['variants'];expected=projection(ref['reference'])
+            if not isinstance(variants,list) or len(variants)!=len(want):
+                raise ValueError('REPLAY_VARIANT_COUNT')
+            got=[tuple(v[k] for k in keys) for v in variants]
+            if got!=want or any(type(v['reverse']) is not bool or ('groups' in keys and type(v['groups']) is not int) for v in variants):
+                raise ValueError('REPLAY_VARIANT_IDENTITY')
+            if row['expected']!=expected or row['pass'] is not all(v['result']==expected for v in variants):
+                raise ValueError('REPLAY_RESULT_IDENTITY')
     def global_main(root, output):
         root=pathlib.Path(root);frozen=json.loads((root/'manifest.json').read_bytes());PACKAGES.clear()
         for name,desc in frozen['packages'].items():
             raw=(root/desc['file']).read_bytes();assert sha(raw)==desc['raw_sha256'];PACKAGES[name]=json.loads(raw)
         reference=json.loads((root/'reference.json').read_bytes());scenes=frozen['scenes'];cache={};stats={};rows=[]
-        for row,ref in zip(frozen['rows'],reference):
+        ids=replay_inputs(frozen['rows'],reference)
+        for row,ref in zip(frozen['rows'],reference,strict=True):
             assert row['id']==ref['id'];name=row['scene'];scene=scenes[name]
             if name not in cache:
                 cache[name]=[Extract(scene,PACKAGES,scene['expr'],'world')] if scene['mode']=='world' else [Extract(scene,PACKAGES,i['id'],i['id']) for i in scene['instances']]
@@ -420,6 +452,7 @@ def b2b_fragment_cli(argv):
                     hit=min(hs,key=lambda h:(Q(h['t']),*min(map(rank,h['owners'])))) if status=='HIT' else None
                     variants.append({'groups':n**3,'reverse':rev,'result':{'status':status,'hit':hit}})
             rows.append({'id':row['id'],'pass':all(v['result']==expected for v in variants),'expected':expected,'variants':variants})
+        replay_outputs(rows,ids,reference,'global')
         report={'rows':rows,'stats':stats};b=canonical(report);pathlib.Path(output).write_bytes(b);print(json.dumps({'sha256':sha(b),'rows':len(rows),'variants':len(rows)*6,'pass':sum(r['pass'] for r in rows),'failed':[r['id'] for r in rows if not r['pass']],'patches':sum(x['patches'] for a in stats.values() for x in a)}))
 
     F=SimpleNamespace(Extract=Extract,sha=sha,canonical=canonical,floor=floor,rank=rank,projection=projection,PACKAGES=PACKAGES)
@@ -532,12 +565,12 @@ def b2b_fragment_cli(argv):
     def run(root,manifest_hash,ref_hash):
         root=pathlib.Path(root);mraw=(root/'manifest.json').read_bytes();rraw=(root/'reference.json').read_bytes()
         assert F.sha(mraw)==manifest_hash and F.sha(rraw)==ref_hash
-        m=json.loads(mraw);ref=json.loads(rraw);assert len(m['rows'])==len(ref)
+        m=json.loads(mraw);ref=json.loads(rraw);ids=replay_inputs(m['rows'],ref)
         F.PACKAGES.clear()
         for name,desc in m['packages'].items():
             b=(root/desc['file']).read_bytes();assert F.sha(b)==desc['raw_sha256'];F.PACKAGES[name]=json.loads(b)
         cache={};stats={};results=[]
-        for row,r in zip(m['rows'],ref):
+        for row,r in zip(m['rows'],ref,strict=True):
             assert row['id']==r['id'];name=row['scene'];s=m['scenes'][name]
             if name not in cache:
                 specs=[(s['expr'],'world')] if s['mode']=='world' else [(i['id'],i['id']) for i in s['instances']]
@@ -557,6 +590,7 @@ def b2b_fragment_cli(argv):
                     hit=min(hs,key=lambda h:(Q(h['t']),*min(map(F.rank,h['owners'])))) if st=='HIT' else None
                     variants.append({'layout':layout,'reverse':reverse,'result':{'status':st,'hit':hit}})
             results.append({'id':row['id'],'expected':expected,'variants':variants,'pass':all(v['result']==expected for v in variants)})
+        replay_outputs(results,ids,ref,'local')
         return {'stats':stats,'rows':results}
 
     # B2b.5: explicitly bounded TileCell -> MapBlock -> world query composition.
@@ -566,7 +600,8 @@ def b2b_fragment_cli(argv):
         mraw=(root/'manifest.json').read_bytes();rraw=(root/'reference.json').read_bytes()
         if F.sha(mraw)!=mh or F.sha(rraw)!=rh:raise SystemExit('input identity mismatch')
         m=json.loads(mraw);refs=json.loads(rraw)
-        if m['schema']!='r0b-c02/1' or len(m['rows'])!=len(refs):raise ValueError('C02_MANIFEST')
+        if m['schema']!='r0b-c02/1':raise ValueError('C02_MANIFEST')
+        ids=replay_inputs(m['rows'],refs)
         F.PACKAGES.clear()
         for name,desc in m['packages'].items():
             b=(root/desc['file']).read_bytes()
@@ -632,8 +667,7 @@ def b2b_fragment_cli(argv):
             witnesses=[ws[k] for k in sorted(ws)];active=[w for w in witnesses if (w[6][0],Q(w[6][1])) in sup]
             key=[[snapshot,'world',support,active],point]
             return {'status':'HIT','hit':dict(t=str(t),point=point,support=support,zeroWitnessSet=witnesses,boundaryPrimitiveId=active,owners=[list(w) for w in sorted(owners)],globalHitKey=key,addresses=addresses,boundaryFragmentId=[[key,a] for a in addresses])}
-        output.mkdir();stats={'cavity':{}};results=[{'id':r['id'],'expected':F.projection(v['reference']),'variants':[]} for r,v in zip(m['rows'],refs)]
-        if any(r['id']!=v['id'] for r,v in zip(m['rows'],refs)):raise ValueError('C02_ROW_IDENTITY')
+        output.mkdir();stats={'cavity':{}};results=[{'id':r['id'],'expected':F.projection(v['reference']),'variants':[]} for r,v in zip(m['rows'],refs,strict=True)]
         ledger=[]
         for layout in ('coarse','fine','mixed'):
             paths=[];records=[];tiles_stats=[]
@@ -672,6 +706,7 @@ def b2b_fragment_cli(argv):
             stats['cavity'][layout]=[{'namespace':'world','patch_records':records,'tiles':tiles_stats}]
             ledger.extend({'file':p.name,'sha256':d} for p,d in paths+blocks)
         for r in results:r['pass']=all(v['result']==r['expected'] for v in r['variants'])
+        replay_outputs(results,ids,refs,'c02')
         report={'stats':stats,'rows':results,'payloads':ledger};b=F.canonical(report);(output/'report.json').write_bytes(b)
         bad=[r['id'] for r in results if not r['pass']];print(json.dumps({'rows':len(results),'comparisons':sum(len(r['variants']) for r in results),'failed':bad,'sha256':F.sha(b),'payloads':len(ledger)}))
         return int(bool(bad))
@@ -687,7 +722,7 @@ def b2b_fragment_cli(argv):
     if mode=='global':
         global_main(root,output)
         report=json.loads(output.read_bytes())
-        return int(not all(r['pass'] for r in report['rows']))
+        return int(not report['rows'] or not all(r['pass'] for r in report['rows']))
     report=run(root,mhash,rhash);data=F.canonical(report);output.write_bytes(data)
     bad=[(s,l,x['namespace'],x['coverage']) for s,ls in report['stats'].items() for l,xs in ls.items() for x in xs if x['coverage']!=['0','0','0']]
     failed=[x['id'] for x in report['rows'] if not x['pass']]
