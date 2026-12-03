@@ -1,5 +1,6 @@
 #include "studio-catalog.hpp"
 #include "sprite-facts.hpp"
+#include "projection.hpp"
 #include "sha256.hpp"
 
 #include <algorithm>
@@ -279,6 +280,21 @@ Json catalog_placements(std::string_view map_id, const Files& files,
             {"placements",std::move(rows)}};
 }
 
+// Shared canonical R04 frame selection; the two consumers differ only in placement.
+static Json source_sprite(const r02::Bytes& pck, const r02::Bytes& tab,
+                          const r02::Bytes& palette, const r02::Bytes& mcd,
+                          std::size_t record, unsigned slot, unsigned tab_bits,
+                          std::size_t palette_index, Json& colors) {
+    const auto facts=Json::parse(r04::spriteFacts(pck,tab,palette,mcd,tab_bits,palette_index,record));
+    const auto frame_id=facts.at("mcd_frame_slots").at(slot).get<unsigned>();
+    const auto& frames=facts.at("frames");
+    const auto it=std::find_if(frames.begin(),frames.end(),
+        [frame_id](const Json& frame) { return frame.at("id")==frame_id; });
+    require(it!=frames.end(),"E_STUDIO_THUMB_FRAME");
+    if (colors.is_null()) colors=facts.at("palette_rgb8");
+    return {{"record",record},{"frameId",frame_id},{"indices_hex",it->at("indices_hex")}};
+}
+
 Json catalog_thumbnails(std::string_view dataset, const Files& files, const Json& records,
                         unsigned slot, unsigned tab_bits, std::size_t palette_index) {
     require(!dataset.empty() && files.size()==4 &&
@@ -297,17 +313,9 @@ Json catalog_thumbnails(std::string_view dataset, const Files& files, const Json
         require(seen.insert(record).second, "E_STUDIO_THUMB_RECORD");
         try {
             // The only PCK/TAB decoder is the existing canonical C++ R04 implementation.
-            const auto facts=Json::parse(r04::spriteFacts(
-                files.at("pck"),files.at("tab"),files.at("palette"),files.at("mcd"),
-                tab_bits,palette_index,record));
-            const auto frame_id=facts.at("mcd_frame_slots").at(slot).get<unsigned>();
-            const auto& frames=facts.at("frames");
-            const auto it=std::find_if(frames.begin(),frames.end(),
-                [frame_id](const Json& frame) { return frame.at("id")==frame_id; });
-            require(it!=frames.end(),"E_STUDIO_THUMB_FRAME");
-            if (colors.is_null()) colors=facts.at("palette_rgb8");
-            items.push_back({{"record",record},{"frameId",frame_id},
-                             {"indices_hex",it->at("indices_hex")}});
+            auto frame=source_sprite(files.at("pck"),files.at("tab"),files.at("palette"),
+                                     files.at("mcd"),record,slot,tab_bits,palette_index,colors);
+            items.push_back(std::move(frame));
         } catch (const std::runtime_error& error) {
             // Errors belong to the exact record, not to unrelated valid menu entries.
             const std::string_view code=error.what();
@@ -320,4 +328,71 @@ Json catalog_thumbnails(std::string_view dataset, const Files& files, const Json
             {"items",std::move(items)}};
 }
 
+
+// VL1: source-only, bounded R02/R04/R05 page; never invokes reconstruction.
+Json catalog_visual_page(std::string_view map_id, const Files& files,
+                         unsigned floor, std::size_t offset, std::size_t limit,
+                         std::string_view source_digest, std::string_view visual_digest,
+                         unsigned slot, unsigned tab_bits, std::size_t palette_index) {
+    const auto* profile=profile_for(map_id);
+    require(profile!=nullptr,"E_STUDIO_CATALOG_PROFILE");
+    const auto count=profile->sets.size();
+    require(count>0 && count<=6 && files.size()==2+3*count &&
+            files.contains("map") && files.contains("palette"),"E_STUDIO_VISUAL_BINDING");
+    require(limit>0 && limit<=32,"E_STUDIO_VISUAL_PAGE");
+    require(slot<=7 && (tab_bits==16 || tab_bits==32),"E_R04_ARGUMENTS");
+    require(source_digest.size()==64 && visual_digest.size()==64,"E_STUDIO_VISUAL_DIGEST");
+    Files map_files{{"map",files.at("map")}};
+    for(std::size_t i=0;i<count;++i) {
+        const auto n=std::to_string(i);
+        require(files.contains("ds"+n) && files.contains("pck"+n) &&
+                files.contains("tab"+n),"E_STUDIO_VISUAL_BINDING");
+        map_files.emplace("ds"+n,files.at("ds"+n));
+    }
+    // Same exact source snapshot and page order as the existing placement action.
+    auto page=catalog_placements(map_id,map_files,floor,offset,limit,source_digest);
+    require(page.at("dimensions").at(0)==10 && page.at("dimensions").at(1)==10 &&
+            page.at("total").get<std::size_t>()<=400,"E_STUDIO_VISUAL_SCOPE");
+    std::string material="fgmr-map-visual/1\n";
+    material.append(map_id);material+='\n';material+=std::to_string(floor);material+='\n';
+    material.append(source_digest);material+='\n';
+    material+=std::to_string(slot)+"\n"+std::to_string(tab_bits)+"\n"+std::to_string(palette_index)+"\n";
+    for(const auto& [name,bytes]:files) material+=name+":"+fgmr::sha256(bytes)+"\n";
+    require(fgmr::sha256(std::string_view(material))==visual_digest,"E_STUDIO_VISUAL_DIGEST");
+
+    Json colors=nullptr,sprites=Json::array(),placements=Json::array();
+    std::map<std::pair<std::string,std::size_t>,std::size_t> seen;
+    for(const auto& row:page.at("placements")) {
+        const auto dataset=row.at("dataset").get<std::string>();
+        const auto record=row.at("record").get<std::size_t>();
+        const auto it=std::find(profile->sets.begin(),profile->sets.end(),dataset);
+        require(it!=profile->sets.end(),"E_STUDIO_VISUAL_BINDING");
+        const auto n=std::to_string(it-profile->sets.begin());
+        const auto& mcd=files.at("ds"+n);
+        const auto p_level=mcd.at(record*62+49); // same MCD field as reconstruct_cell
+        const auto [entry,inserted]=seen.emplace(std::make_pair(dataset,record),sprites.size());
+        if(inserted) {
+            Json frame;
+            try {
+                frame=source_sprite(files.at("pck"+n),files.at("tab"+n),files.at("palette"),
+                                    mcd,record,slot,tab_bits,palette_index,colors);
+            } catch(const std::runtime_error& error) {
+                require(std::string_view(error.what()).starts_with("E_R04_"),"E_STUDIO_THUMB_FRAME");
+                frame={{"record",record},{"error",error.what()}};
+            }
+            frame["dataset"]=dataset;
+            frame["pLevel"]=p_level;
+            sprites.push_back(std::move(frame));
+        }
+        const auto& tile=row.at("tile");
+        const auto anchor=r05::spriteAnchor({tile.at(0).get<int>(),tile.at(1).get<int>(),
+                                            tile.at(2).get<int>()},p_level);
+        placements.push_back({{"sourcePartRef",row.at("sourcePartRef")},
+                              {"spriteIndex",entry->second},{"anchor",{anchor.x,anchor.y}}});
+    }
+    return {{"schema","fgmr-map-visual-page/1"},{"visualDigest",std::string(visual_digest)},
+            {"frameSlot",slot},{"tabBits",tab_bits},{"paletteIndex",palette_index},
+            {"catalog",std::move(page)},{"palette_rgb8",std::move(colors)},
+            {"sprites",std::move(sprites)},{"visuals",std::move(placements)}};
+}
 } // namespace fgmr::studio

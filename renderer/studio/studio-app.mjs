@@ -1,7 +1,7 @@
 // R02/R03/R04/R05/R06/C05 execute in pinned WASM.
 import { syntheticFixture } from "./synthetic.mjs";
 import { paintR05, sha256, verifyR05Observation } from "./r05-view.mjs";
-import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker } from "./ufo-catalog.mjs";
+import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker, verifyCatalogThumbnails, paintCatalogSprite } from "./ufo-catalog.mjs";
 const CORE = "ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const MAX = 4 * 1024 * 1024, CHUNK = 16384;
 const $ = id => document.getElementById(id);
@@ -976,10 +976,191 @@ const U3_PAGE=128,U3_MAX_PAGES=16,U3_MAX_PARTS=2048;
 const U3_PARTS=["floor","west_wall","north_wall","object"];
 let u3Active=false,u3Epoch=0,u3Worker=null,u3Abort=null,u3FloorData=null;
 let u3SelectedCell=null,u3SelectedPart=null,u3TransferEpoch=0;
+
+// VL1: source-only sprite composition. R02, R04 and R05 stay native.
+let vl1Epoch=0,vl1Worker=null,vl1Abort=null,vl1Frame=null,vl1Drag=null,vl1Zoom=2;
+const vl1Canvas=$("mapblock-visual"),vl1Viewport=$("mapblock-visual-scroll");
+function vl1Retire() {
+  ++vl1Epoch;vl1Abort?.abort();vl1Worker?.terminate();
+  vl1Worker=null;vl1Abort=null;vl1Frame=null;vl1Drag=null;
+  vl1Canvas.width=1;vl1Canvas.height=1;
+  vl1Viewport.hidden=true;$("mapblock-visual-controls").hidden=true;
+  $("mapblock-show-visual").disabled=true;
+  $("mapblock-diagnostics").open=true;
+  $("mapblock-visual-status").textContent="Исходное изображение не загружено.";
+}
+function vl1Ready() {
+  const ready=u3Active&&u3FloorData?.width===10&&u3FloorData?.height===10;
+  $("mapblock-show-visual").disabled=!ready;
+  if(u3FloorData&&!ready)$("mapblock-visual-status").textContent=
+    "VL1: изображение пока доступно для блоков 10×10; схема R02 сохранена.";
+}
+function vl1SetZoom(n) {
+  if(!vl1Frame)return;
+  vl1Zoom=Math.max(1,Math.min(4,n));
+  vl1Canvas.style.width=vl1Canvas.width*vl1Zoom+"px";
+  vl1Canvas.style.height=vl1Canvas.height*vl1Zoom+"px";
+  $("mapblock-visual-zoom").textContent=vl1Zoom+"×";
+}
+function vl1Validate(v,data,offset,digest,settings) {
+  const rows=data.rows.slice(offset,offset+32),page=v?.catalog;
+  if(v?.schema!=="fgmr-map-visual-page/1"||v.visualDigest!==digest||
+     v.frameSlot!==0||v.tabBits!==settings.tabBits||v.paletteIndex!==settings.paletteIndex||
+     !page||page.total!==data.total||
+     page.nextOffset!==(offset+rows.length<data.total?offset+rows.length:null)||
+     JSON.stringify(page.placements)!==JSON.stringify(rows)||
+     !Array.isArray(v.visuals)||v.visuals.length!==rows.length||
+     !Array.isArray(v.sprites)||v.sprites.length>rows.length)
+    throw Error("E_VL1_PAGE");
+  u3CheckPage(page,data.source,data.floor,offset,data.total,-1);
+  const keys=new Set(),used=new Set();
+  const sprites=v.sprites.map(s=>{
+    if(!s||typeof s.dataset!=="string"||!Number.isInteger(s.record)||s.record<0||
+       !Number.isInteger(s.pLevel)||s.pLevel<0||s.pLevel>255)throw Error("E_VL1_SPRITE");
+    const key=s.dataset+":"+s.record;
+    if(keys.has(key))throw Error("E_VL1_SPRITE_DUPLICATE");
+    keys.add(key);
+    return verifyCatalogThumbnails({schema:"fgmr-ufo-catalog-thumbnails/1",dataset:s.dataset,
+      frameSlot:0,palette_rgb8:v.palette_rgb8,items:[s]},s.dataset,[s.record],0).get(s.record);
+  });
+  const result=rows.map((p,i)=>{
+    const x=v.visuals[i],j=x?.spriteIndex,s=v.sprites[j],sprite=sprites[j];
+    if(x?.sourcePartRef!==p.sourcePartRef||!Number.isInteger(j)||j<0||j>=sprites.length||
+       s.dataset!==p.dataset||s.record!==p.record||typeof p.rightHalf!=="boolean"||
+       !Array.isArray(x.anchor)||x.anchor.length!==2||
+       !x.anchor.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=8192))
+      throw Error("E_VL1_BINDING");
+    used.add(j);
+    if(sprite.error)throw Error(sprite.error+" · "+p.sourcePartRef);
+    return {part:p,anchor:x.anchor,sprite};
+  });
+  if(used.size!==sprites.length)throw Error("E_VL1_UNUSED_SPRITE");
+  return result;
+}
+function vl1Publish(data,items) {
+  // Fixed source projection; provisional painter order, not original engine parity.
+  const ordered=[...items].sort((a,b)=>{
+    const [x,y]=a.part.tile,[u,v]=b.part.tile;
+    return x+y-u-v||y-v||x-u||a.part.partIndex-b.part.partIndex;
+  });
+  const minX=ordered.length?Math.min(...ordered.map(v=>v.anchor[0])):0;
+  const minY=ordered.length?Math.min(...ordered.map(v=>v.anchor[1])):0;
+  const w=ordered.length?Math.max(...ordered.map(v=>v.anchor[0]+32))-minX:1;
+  const h=ordered.length?Math.max(...ordered.map(v=>v.anchor[1]+40))-minY:1;
+  if(w<1||h<1||w>1024||h>1024||ordered.length>400)throw Error("E_VL1_RASTER_LIMIT");
+  const target=document.createElement("canvas"),tile=document.createElement("canvas");
+  target.width=w;target.height=h;tile.width=32;tile.height=40;
+  const ctx=target.getContext("2d");if(!ctx)throw Error("E_VL1_CANVAS");
+  for(const entry of ordered) {
+    paintCatalogSprite(tile,entry.sprite,entry.part.rightHalf);
+    ctx.drawImage(tile,entry.anchor[0]-minX,entry.anchor[1]-minY);
+  }
+  vl1Canvas.width=w;vl1Canvas.height=h;
+  const output=vl1Canvas.getContext("2d");if(!output)throw Error("E_VL1_CANVAS");
+  output.drawImage(target,0,0);
+  vl1Frame={data,ordered,minX,minY};vl1SetZoom(2);
+  vl1Viewport.scrollLeft=0;vl1Viewport.scrollTop=0;vl1Viewport.hidden=false;
+  $("mapblock-visual-controls").hidden=false;$("mapblock-diagnostics").open=false;
+}
+async function vl1Start() {
+  const data=u3FloorData,snapshot=catalog;
+  if(!data||!snapshot||!u3Active||data.source!==inspectedMap||data.width!==10||data.height!==10)return;
+  vl1Retire();const token=vl1Epoch,controller=new AbortController();
+  vl1Abort=controller;
+  const current=data.source,settings=snapshot.result;
+  const check=()=>{
+    if(token!==vl1Epoch||controller.signal.aborted||!u3Active||u3FloorData!==data||
+       inspectedMap!==current||catalog!==snapshot||String(data.floor)!==$("mapblock-floor").value)
+      throw Error("E_VL1_CANCELLED");
+  };
+  const status=$("mapblock-visual-status");status.textContent="VL1_LOADING · R02/R04/R05…";
+  let worker=null;
+  const started=performance.now();
+  try {
+    const inputs=new Map(current.inputs);
+    for(const [i,{id}] of current.datasets.entries()){
+      const terrain=settings.terrain[id];
+      if(!terrain)throw Error("E_VL1_BINDING");
+      inputs.set("pck"+i,resolveFile(snapshot.index,terrain.pck));
+      inputs.set("tab"+i,resolveFile(snapshot.index,terrain.tab));
+    }
+    inputs.set("palette",resolveFile(snapshot.index,settings.palette));
+    checkInputSizes(inputs);
+    worker=new Worker("./engine/worker.mjs",{type:"module"});vl1Worker=worker;
+    const call=connection(worker,controller.signal);
+    await call({action:"clear"});check();
+    const hashes=[];
+    for(const [name,input] of [...inputs].sort(([a],[b])=>a<b?-1:a>b?1:0)){
+      const bytes=input instanceof Uint8Array?input:new Uint8Array(await input.arrayBuffer());
+      check();
+      if(bytes.length!==(input instanceof Uint8Array?input.length:input.size))throw Error("E_VL1_INPUT_SIZE");
+      const hash=hex(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)));check();
+      hashes.push(name+":"+hash);
+      for(let offset=0;offset<bytes.length;offset+=CHUNK){
+        await call({action:"append",file:name,offset,hex:hex(bytes.subarray(offset,offset+CHUNK))});check();
+      }
+    }
+    const digest=await sha256(["fgmr-map-visual/1",current.mapId,data.floor,current.sourceDigest,
+      0,settings.tabBits,settings.paletteIndex,...hashes].join("\n")+"\n");check();
+    const items=[];
+    for(let offset=0;;offset+=32){
+      if(offset>400)throw Error("E_VL1_PAGE_LIMIT");
+      const {visual}=await call({action:"catalog-visual-page",map:current.mapId,floor:data.floor,
+        offset,limit:32,sourceDigest:current.sourceDigest,visualDigest:digest,frameSlot:0,
+        tabBits:settings.tabBits,paletteIndex:settings.paletteIndex});check();
+      items.push(...vl1Validate(visual,data,offset,digest,settings));
+      if(visual.catalog.nextOffset===null)break;
+    }
+    if(items.length!==data.total)throw Error("E_VL1_CARDINALITY");
+    check();vl1Publish(data,items);
+    status.textContent="VL1_READY · "+items.length+" частей · "+
+      Math.round(performance.now()-started)+" мс · SHA-256 "+digest+" · исходные спрайты, не FGM";
+  }catch(error){
+    if(token===vl1Epoch&&u3Active&&u3FloorData===data){
+      vl1Retire();status.textContent="VL1_ERROR · "+error.message+" · схема R02 сохранена.";vl1Ready();
+    }
+  }finally{
+    worker?.terminate();
+    if(vl1Worker===worker){vl1Worker=null;vl1Abort=null;vl1Ready()}
+  }
+}
+function vl1Pick(e) {
+  const frame=vl1Frame;
+  if(!frame||!u3Active||u3FloorData!==frame.data)return;
+  const rect=vl1Canvas.getBoundingClientRect();
+  const px=Math.floor((e.clientX-rect.left)*vl1Canvas.width/rect.width)+frame.minX;
+  const py=Math.floor((e.clientY-rect.top)*vl1Canvas.height/rect.height)+frame.minY;
+  for(let i=frame.ordered.length-1;i>=0;i--){
+    const entry=frame.ordered[i],x=px-entry.anchor[0],y=py-entry.anchor[1];
+    if(x<0||x>=32||y<0||y>=40||(entry.part.rightHalf&&x<16)||!entry.sprite.indices[y*32+x])continue;
+    const [cx,cy]=entry.part.tile;u3CellSelect({x:cx,y:cy});
+    [...$("mapblock-parts").querySelectorAll("button")].find(b=>b.dataset.sourcePartRef===entry.part.sourcePartRef)?.click();
+    break;
+  }
+}
+$("mapblock-show-visual").addEventListener("click",()=>void vl1Start());
+$("mapblock-visual-minus").addEventListener("click",()=>vl1SetZoom(vl1Zoom-1));
+$("mapblock-visual-plus").addEventListener("click",()=>vl1SetZoom(vl1Zoom+1));
+vl1Canvas.addEventListener("pointerdown",e=>{
+  if(!vl1Frame||e.button!==0)return;
+  vl1Drag={id:e.pointerId,x:e.clientX,y:e.clientY,left:vl1Viewport.scrollLeft,
+    top:vl1Viewport.scrollTop,moved:false};vl1Canvas.setPointerCapture(e.pointerId);
+});
+vl1Canvas.addEventListener("pointermove",e=>{
+  const d=vl1Drag;if(!d||d.id!==e.pointerId)return;
+  if(Math.abs(e.clientX-d.x)+Math.abs(e.clientY-d.y)>4)d.moved=true;
+  if(d.moved){vl1Viewport.scrollLeft=d.left+d.x-e.clientX;vl1Viewport.scrollTop=d.top+d.y-e.clientY}
+});
+vl1Canvas.addEventListener("pointerup",e=>{
+  const d=vl1Drag;vl1Drag=null;if(d&&d.id===e.pointerId&&!d.moved)vl1Pick(e);
+});
+vl1Canvas.addEventListener("pointercancel",()=>{vl1Drag=null});
+
 const u3Name=part=>({floor:"Пол",west_wall:"Западная стена",
                        north_wall:"Северная стена",object:"Объект"})[part];
 function u3Status(value){$("mapblock-status").textContent=value}
 function u3Retire() {
+  vl1Retire();
   ++u3Epoch;
   u3Abort?.abort();
   u3Worker?.terminate();
@@ -1192,7 +1373,7 @@ async function u3LoadFloor() {
     }
     const data={source:current,floor,width:w,height:h,cells,rows,total};
     check();
-    u3FloorData=data;u3RenderFloor(data);
+    u3FloorData=data;u3RenderFloor(data);vl1Ready();
     u3Status("SOURCE_LAYOUT_2D · "+current.mapId+" · "+w+"×"+h+"×"+z+
       " · Z="+floor+" · клеток "+w*h+" · исходных частей "+total+
       " · SHA-256 "+current.sourceDigest.slice(0,12)+"… (не подлинность).");
@@ -1211,6 +1392,7 @@ function u3SetActive(active){
   ++u3TransferEpoch;
   u3Active=active;
   if(!active){
+    vl1Retire();
     if(u3Worker){
       u3Retire();
       u3Status("READY · повторно откройте MapBlock для чтения этажа.");
@@ -1220,6 +1402,7 @@ function u3SetActive(active){
   u3RenderLibrary();
   if(inspectedMap && !$("mapblock-floor").disabled && !u3FloorData)
     void u3LoadFloor();
+  else vl1Ready();
 }
 $("mapblock-library").addEventListener("change",()=>{
   const id=$("mapblock-library").value;
