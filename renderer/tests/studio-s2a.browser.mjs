@@ -287,6 +287,8 @@ try{
   await page.locator("#sprite-dataset").fill("UNKNOWN");
   assert.equal(await page.locator("#op2-export").isDisabled(),true);
   assert.equal(await page.locator('#view-mode option[value="optical"]').isDisabled(),true);
+  // Restore the pre-OP2 test presentation state for the next historical case.
+  await view.selectOption("overlay");
   console.log("STUDIO_OP2_OPTICAL_TREE_PASS");
   // Negative source identity: valid bytes are not enough when the binding is wrong.
   await page.locator("#sprite-dataset").fill("UNKNOWN");
