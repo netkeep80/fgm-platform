@@ -897,6 +897,20 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
 
     def require(cond,msg):
         if not cond:raise ValueError(msg)
+    def admit_ray(r):
+        # Validate the original query before cell clipping. Degenerate internal
+        # clips are legal, but an empty original ray interval is not.
+        try:
+            o,d=r['o'],r['d']
+            if not (isinstance(o,list) and isinstance(d,list) and len(o)==len(d)==3):
+                raise ValueError('UNSUPPORTED_RAY_DOMAIN')
+            if any(isinstance(v,bool) for v in o+d+[r['near'],r['far']]):
+                raise ValueError('UNSUPPORTED_RAY_DOMAIN')
+            o,d=tuple(map(Q,o)),tuple(map(Q,d));near,far=map(Q,(r['near'],r['far']))
+        except (KeyError,TypeError,ValueError,ZeroDivisionError,OverflowError):
+            raise ValueError('UNSUPPORTED_RAY_DOMAIN') from None
+        require(all(abs(v)<=64 for v in o+d) and any(d) and 0<=near<far<=256,'UNSUPPORTED_RAY_DOMAIN')
+
     def number(x):
         require(isinstance(x,(int,float)) and not isinstance(x,bool),'UNSUPPORTED_NUMERIC')
         v=Q(x);require(abs(v)<=64 and v.denominator&(v.denominator-1)==0,'UNSUPPORTED_DOMAIN');return v
@@ -1069,7 +1083,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             scenes[k]=(mode,snapshot,graphs)
         out=[]
         for row in m['rows']:
-            mode,snapshot,graphs=scenes[row['scene']];r=row['ray'];require(len(r['o'])==3 and len(r['d'])==3 and all(abs(Q(v))<=64 for v in r['o']+r['d']) and any(map(Q,r['d'])) and 0<=Q(r['near'])<Q(r['far'])<=256,'UNSUPPORTED_RAY_DOMAIN')
+            mode,snapshot,graphs=scenes[row['scene']];r=row['ray'];admit_ray(r)
             parts=[]
             for i,shape,occ,owners in graphs:
                 res=algebraic_trace(dict(name=row['id'],shape=shape,**r));c=c2_certificate(res['hit'],shape,occ,None,None,None,(mode,snapshot,owners,i));parts.append({'instance':None if i is None else i['id'],'result':res,'occurrences':occ,'c2':c})
@@ -1131,7 +1145,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             return dict(status=status,selected=hit if status=='HIT' else None)
         out=[]
         for row in m['rows']:
-            r=row['ray'];scene=m['scenes'][row['scene']];mode=scene['mode'];ins=sorted(scene['instances'],key=lambda x:x['id'])
+            r=row['ray'];admit_ray(r);scene=m['scenes'][row['scene']];mode=scene['mode'];ins=sorted(scene['instances'],key=lambda x:x['id'])
             snapshot={'sceneSha256':sha(canon(dict(scene,instances=ins))), 'bindings':[[i['id'],m['packages'][i['package']]['raw_sha256'],sha(canon(pkgs[i['package']]['model'])),sha(canon(i))] for i in ins]}
             graphs=[(None,*multi_compile(pkgs,scene,scene['expr']))] if mode=='world' else [(i,*multi_compile(pkgs,scene,i['id'])) for i in ins]
             levels=[]
@@ -1191,7 +1205,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
         shape,occ=shape_from_bytes(pkgs[s['instances'][0]['package']],s);scenes[k]=(shape,occ)
     results=[]
     for row in rows:
-        shape,occ=scenes[row['scene']];r=row['ray'];require(len(r['o'])==3 and len(r['d'])==3 and all(abs(Q(v))<=64 for v in r['o']+r['d']) and any(map(Q,r['d'])) and 0<=Q(r['near'])<Q(r['far'])<=256,'UNSUPPORTED_RAY_DOMAIN')
+        shape,occ=scenes[row['scene']];r=row['ray'];admit_ray(r)
         result=algebraic_trace(dict(name=row['id'],shape=shape,**r));record={'id':row['id'],'result':result,'occurrences':occ}
         if c2:
             scene=m['scenes'][row['scene']];pkg=scene['instances'][0]['package'];record['c2']=c2_certificate(result['hit'],shape,occ,pkgs[pkg],scene,m['packages'][pkg]['raw_sha256'])
