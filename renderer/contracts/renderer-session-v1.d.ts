@@ -61,6 +61,8 @@ export interface DerivedGeometryV1 {
   readonly cellBindings?: readonly WorldXYZ[];
 }
 export interface GeometryPayload {
+  /** Required for multi-instance scenes; legacy singleton may omit it. */
+  readonly modelKey?: string;
   readonly geometry: DerivedGeometryV1;
   readonly bytes: Uint8Array;
 }
@@ -84,7 +86,7 @@ export type CameraV1 =
   | Readonly<{kind: "r05-isometric"; quarterTurns: 0 | 1 | 2 | 3;
       zoom: number; focusWorld: WorldXYZ}>
   | Readonly<{kind: "orbit-3d"; yaw: number; pitch: number;
-      distance: number; focusWorld: WorldXYZ}>;
+      distance: number; focusWorld: WorldXYZ; orthographicHeight?: number}>;
 
 export interface ViewStateV1 {
   readonly schema: "fgmv-view-state/1";

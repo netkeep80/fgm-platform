@@ -46,6 +46,10 @@ try{
     globalThis.__studioGateCatalog=false;
     globalThis.__studioReleaseCatalog=null;
     globalThis.__studioU3PlacementCalls=[];
+    globalThis.__studioVL1Calls=[];
+    globalThis.__studioVL1Gate=false;
+    globalThis.__studioVL1Gated=false;
+    globalThis.__studioVL1Release=null;
     globalThis.__studioGatePlacements=false;
     globalThis.__studioPlacementsGated=false;
     globalThis.__studioReleasePlacements=null;
@@ -83,6 +87,10 @@ try{
       }
       postMessage(data,...args) {
         const request=typeof data==="string"?JSON.parse(data):null;
+        if(request?.action)globalThis.__studioVL1Calls.push(request.action);
+        if(globalThis.__studioVL1Gate&&request?.action==="catalog-visual-page"){
+          globalThis.__studioVL1Gated=true;globalThis.__studioVL1Release=()=>super.postMessage(data,...args);return;
+        }
         if(request?.action==="catalog-placements")
           globalThis.__studioU3PlacementCalls.push({
             map:request.map,floor:request.floor,offset:request.offset,
@@ -1225,6 +1233,9 @@ try{
       await writeFile(join(rootDir,"MAPS","CULTA12.MAP"),makeU3Map(5,5,1));
       await writeFile(join(rootDir,"MAPS","CULTA13.MAP"),makeU3Map(10,10,1,0));
       await writeFile(join(rootDir,"MAPS","CULTA14.MAP"),makeU3Map(10,10,1,2));
+      const vlMap=makeU3Map(10,10,2,2);
+      for(let i=0;i<100;i++)vlMap[3+4*i+1]=0;
+      await writeFile(join(rootDir,"MAPS","CULTA15.MAP"),vlMap);
       await mkdir(join(rootDir,"ROUTES"),{recursive:true});
       await writeFile(join(rootDir,"ROUTES","CULTA10.RMP"),Buffer.from([1,2,3]));
       // One selected source never reads RMP raw bytes; this is presence-only.
@@ -1361,6 +1372,94 @@ try{
       assert.match(await page.locator("#mapblock-route").textContent(),/ROUTE_FILE_NOT_FOUND/);
       assert.equal(await page.locator("#mapblock-parts button").count(),2);
       console.log("STUDIO_D4_U3_NATIVE_10X10_STALE_WORKER_PASS");
+      // VL1 source image: real native R02/R04/R05, not a reconstruction command.
+      await library.selectOption("CULTA15");
+      await page.waitForFunction(()=>document.querySelector("#mapblock-status").textContent.startsWith("SOURCE_LAYOUT_2D")&&
+        document.querySelector("#mapblock-status").textContent.includes("10×10×2"),null,{timeout:60000});
+      const showVL=page.locator("#mapblock-show-visual"),vlStatus=page.locator("#mapblock-visual-status");
+      const vlCanvas=page.locator("#mapblock-visual");
+      const beforeVL=await page.evaluate(()=>window.__studioVL1Calls.length);
+      const waitVL=()=>page.waitForFunction(()=>document.querySelector("#mapblock-visual-status").textContent.startsWith("VL1_READY"),null,{timeout:60000});
+      await showVL.click();await waitVL();
+      assert.match(await vlStatus.textContent(),/200 частей/);
+      assert.equal(await vlCanvas.isVisible(),true);
+      assert.deepEqual(await vlCanvas.evaluate(c=>[c.width,c.height]),[320,184]);
+      const pixel=async(x,y)=>vlCanvas.evaluate((c,[x,y])=>Array.from(c.getContext("2d").getImageData(x,y,1,1).data),[x,y]);
+      // Independent pixel coordinates: minX=-144, anchor(0,0,0)=(0,0).
+      assert.deepEqual(await pixel(149,0),[252,0,0,255]);
+      assert.deepEqual(await pixel(154,0),[0,252,0,255]);
+      assert.deepEqual(await pixel(144,0),[0,0,0,0]);
+      const vlCalls=await page.evaluate(n=>window.__studioVL1Calls.slice(n),beforeVL);
+      assert.equal(vlCalls.filter(x=>x==="catalog-visual-page").length,7);
+      assert.ok(!vlCalls.includes("start")&&!vlCalls.includes("step"));
+      await page.locator("#mapblock-visual-minus").click();
+      assert.equal(await page.locator("#mapblock-visual-zoom").textContent(),"1×");
+      await vlCanvas.click({position:{x:149.5,y:0.5}});
+      assert.match(await page.locator("#mapblock-selected").textContent(),/клетка \(0,0,0\).*BARN/);
+      const selectedVL=await page.locator("#mapblock-parts button[aria-pressed=true]").getAttribute("data-source-part-ref");
+      await page.locator("#mapblock-open-source").click();
+      await page.waitForFunction(ref=>document.body.dataset.workspace==="source"&&
+        document.querySelector('#source-grid button[data-source-part-ref="'+ref+'"]')?.getAttribute("aria-pressed")==="true",selectedVL,{timeout:60000});
+      await workspace("mapblock").click();
+      await blockFloor.selectOption("1");
+      await page.waitForFunction(()=>document.querySelector("#mapblock-status").textContent.startsWith("SOURCE_LAYOUT_2D")&&
+        document.querySelector("#mapblock-status").textContent.includes("Z=1"),null,{timeout:60000});
+      await showVL.click();await waitVL();
+      assert.match(await vlStatus.textContent(),/100 частей/);
+      assert.deepEqual(await pixel(149,0),[0,0,0,0]);
+      assert.deepEqual(await pixel(154,0),[0,252,0,255]);
+      // Retire actual visual Worker during an outstanding native page request.
+      await page.evaluate(()=>{window.__studioVL1Gate=true;window.__studioVL1Gated=false});
+      await showVL.click();
+      await page.waitForFunction(()=>window.__studioVL1Gated,null,{timeout:60000});
+      await blockFloor.selectOption("0");
+      await page.evaluate(()=>{window.__studioVL1Gate=false;try{window.__studioVL1Release?.()}catch{}});
+      await page.waitForFunction(()=>document.querySelector("#mapblock-status").textContent.startsWith("SOURCE_LAYOUT_2D")&&
+        document.querySelector("#mapblock-status").textContent.includes("Z=0"),null,{timeout:60000});
+      assert.equal(await vlCanvas.isVisible(),false);
+      assert.equal(await page.locator("#mapblock-show-visual").isEnabled(),true);
+      console.log("STUDIO_VL1_ACTUAL_WASM_SOURCE_PIXELS_PICK_FLOOR_STALE_PASS");
+
+      // VL2.2: actual local source reconstruction, not analytic fixture geometry.
+      const vl2Button=page.locator("#mapblock-reconstruct"),vl2Status=page.locator("#mapblock-reconstructed-status");
+      const vl2Canvas=page.locator("#mapblock-reconstructed");
+      const beforeVL2=await page.evaluate(()=>window.__studioVL1Calls.length);
+      await vl2Button.click();
+      await page.waitForFunction(()=>/^(VL2_READY|VL2_ERROR)/.test(document.querySelector("#mapblock-reconstructed-status").textContent),null,{timeout:60000});
+      assert.match(await vl2Status.textContent(),/^VL2_READY · 8 частей/);
+      assert.equal(await vl2Canvas.isVisible(),true);
+      const callsVL2=await page.evaluate(n=>window.__studioVL1Calls.slice(n),beforeVL2);
+      assert.equal(callsVL2.filter(a=>a==="start").length,8);
+      assert.equal(callsVL2.filter(a=>a==="finalize").length,8);
+      const imageVL2=()=>vl2Canvas.evaluate(async c=>{
+        const rgba=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",rgba))).map(x=>x.toString(16).padStart(2,"0")).join("");
+        let visible=0;for(let i=0;i<rgba.length;i+=4)if(rgba[i]!==16||rgba[i+1]!==27||rgba[i+2]!==43)visible++;
+        return {hash,visible,frame:Number(c.dataset.frame)};
+      });
+      const firstVL2=await imageVL2();assert.ok(firstVL2.visible>50);
+      await vl2Canvas.scrollIntoViewIfNeeded();
+      const boundsVL2=await vl2Canvas.boundingBox();
+      await page.mouse.move(boundsVL2.x+boundsVL2.width/2,boundsVL2.y+boundsVL2.height/2);
+      await page.mouse.down();await page.mouse.move(boundsVL2.x+boundsVL2.width/2+45,boundsVL2.y+boundsVL2.height/2+20,{steps:4});await page.mouse.up();
+      await page.waitForFunction(n=>Number(document.querySelector("#mapblock-reconstructed").dataset.frame)>n,firstVL2.frame,{timeout:60000});
+      const orbitVL2=await imageVL2();assert.notEqual(orbitVL2.hash,firstVL2.hash);
+      await page.locator("#mapblock-reconstructed-plus").click();
+      await page.waitForFunction(n=>Number(document.querySelector("#mapblock-reconstructed").dataset.frame)>n,orbitVL2.frame,{timeout:60000});
+      const zoomVL2=await imageVL2();assert.notEqual(zoomVL2.hash,orbitVL2.hash);
+      const optionsVL2=page.locator("#mapblock-reconstructed-part option:not([disabled])");
+      assert.ok(await optionsVL2.count()>1);
+      const valueVL2=await optionsVL2.nth(1).getAttribute("value");
+      assert.ok(valueVL2.startsWith("sp-"));
+      await page.locator("#mapblock-reconstructed-part").selectOption(valueVL2);
+      await page.waitForFunction(n=>Number(document.querySelector("#mapblock-reconstructed").dataset.frame)>n,zoomVL2.frame,{timeout:60000});
+      await blockFloor.selectOption("1");
+      assert.equal(await vl2Canvas.isVisible(),false);
+      await page.waitForFunction(()=>document.querySelector("#mapblock-status").textContent.startsWith("SOURCE_LAYOUT_2D")&&
+        document.querySelector("#mapblock-status").textContent.includes("Z=1"),null,{timeout:60000});
+      console.log("STUDIO_VL2_ACTUAL_R06_CLUSTER_ORBIT_ZOOM_PASS",JSON.stringify({firstVL2,orbitVL2,zoomVL2}));
+
+
       await library.selectOption("CULTA12");
       await page.waitForFunction(()=>document.querySelector("#mapblock-status")
         .textContent.includes("UNSUPPORTED_U3_SCOPE"),null,{timeout:60000});
