@@ -729,6 +729,240 @@ def b2b_fragment_cli(argv):
     print(json.dumps({'rows':len(report['rows']),'pass':len(report['rows'])-len(failed),'failed':failed,'sha256':F.sha(data),'coverage_fail':bad}))
     return int(bool(failed or bad))
 
+
+# B2c.3: bounded serialized-package C1 runner. Intentionally separate from the
+# planar fragment path; single contribution / one placed instance only.
+def b2c_algebraic_cli(argv):
+    """B2c.1 bounded exact univariate root kernel; no field or renderer."""
+    from fractions import Fraction as Q
+    from math import gcd,lcm,isqrt
+    from functools import cmp_to_key
+    from dataclasses import dataclass
+    class Budget(Exception): pass
+
+    def checked(*xs):
+        for x in xs:
+            x=Q(x)
+            if max(x.numerator.bit_length(),x.denominator.bit_length())>16384: raise Budget('UNSUPPORTED_CERTIFICATE_BUDGET')
+
+    def primitive(a,b,c):
+        checked(a,b,c)
+        a,b,c=map(Q,(a,b,c)); m=lcm(a.denominator,b.denominator,c.denominator)
+        p=[int(x*m) for x in (a,b,c)];checked(*p)
+        g=gcd(*p)
+        if not g:return (0,0,0)
+        p=[x//g for x in p]
+        if next(x for x in p if x)<0:p=[-x for x in p]
+        return tuple(p)
+
+    @dataclass(frozen=True)
+    class Root:
+        q: Q|None=None
+        p: tuple|None=None
+        ordinal: int=0
+        def key(self):
+            return ['Q',str(self.q)] if self.q is not None else ['A',*self.p,self.ordinal]
+        def bracket(self):
+            if self.q is not None:return self.q,self.q
+            a,b,c=self.p; vertex=Q(-b,2*a); bound=1+max(abs(Q(b,a)),abs(Q(c,a)))
+            return (-bound,vertex) if self.ordinal==0 else (vertex,bound)
+        def refine(self,lr):
+            if self.q is not None:return lr
+            a,b,c=self.p;l,r=lr;m=(l+r)/2;v=(a*m+b)*m+c;checked(m,v)
+            assert v!=0
+            if (v>0)==(self.ordinal==0):return m,r
+            return l,m
+        def affine(self,u,v):
+            u,v=Q(u),Q(v);checked(u,v)
+            if self.q is not None or not v:
+                q=u+v*(self.q or 0);checked(q);return Root(q=q)
+            a,b,c=self.p
+            return Root(p=primitive(a,b*v-2*a*u,a*u*u-b*v*u+c*v*v),ordinal=self.ordinal if v>0 else 1-self.ordinal)
+
+    def roots(a,b,c):
+        a,b,c=primitive(a,b,c)
+        if not a:
+            return None if not b and not c else [] if not b else [Root(q=Q(-c,b))]
+        d=b*b-4*a*c;checked(d)
+        if d<0:return []
+        s=isqrt(d)
+        if s*s==d:return [Root(q=x) for x in sorted({Q(-b-s,2*a),Q(-b+s,2*a)})]
+        return [Root(p=(a,b,c),ordinal=i) for i in (0,1)]
+
+    def compare(x,y):
+        if x==y:return 0
+        a=x.bracket();b=y.bracket()
+        for _ in range(4097):
+            if a[1]<=b[0]:return -1
+            if b[1]<=a[0]:return 1
+            if _==4096:break
+            a=x.refine(a);b=y.refine(b)
+        raise Budget('UNSUPPORTED_CERTIFICATE_BUDGET')
+
+    def sign_at(coeff,root):
+        a,b,c=map(Q,coeff)
+        if root.q is not None:
+            z=(a*root.q+b)*root.q+c;checked(z);return (z>0)-(z<0)
+        A,B,C=root.p
+        u=c-a*C/A;v=b-a*B/A;checked(u,v)
+        return compare(root.affine(u,v),Root(q=Q(0)))
+
+    def between(x,y):
+        assert compare(x,y)<0
+        a=x.bracket();b=y.bracket()
+        for _ in range(4097):
+            if a[1]<b[0]:return (a[1]+b[0])/2
+            if _==4096:break
+            a=x.refine(a);b=y.refine(b)
+        raise Budget('UNSUPPORTED_CERTIFICATE_BUDGET')
+
+    from itertools import product,combinations,permutations
+    import hashlib,json,pathlib
+    def algebraic_trace(row):
+        o=tuple(map(Q,row['o']));d=tuple(map(Q,row['d']));near=Q(row['near']);far=Q(row['far']);assert any(d) and 0<=near<far<=256
+        groups={};witness=[]
+        def add(key,p,grad):
+            if key in groups:assert groups[key]==(p,grad)
+            else:groups[key]=(p,grad)
+            return key
+        def compile(n,path=(),polarity=1):
+            op=n[0]
+            if op=='sphere':
+                c=tuple(map(Q,n[1]));r=Q(n[2]);v=tuple(x-y for x,y in zip(o,c));key=('sphere',*c,r*r)
+                add(key,(sum(x*x for x in d),2*sum(x*y for x,y in zip(v,d)),sum(x*x for x in v)-r*r),tuple((2*x,2*y) for x,y in zip(v,d)))
+                witness.append((path,polarity,key));return ('leaf',((key,-1),))
+            if op=='box':
+                c=tuple(map(Q,n[1]));h=tuple(map(Q,n[2]));fs=[]
+                for i in range(3):
+                    for side in (-1,1):
+                        bound=c[i]+side*h[i];key=('plane',i,bound)
+                        add(key,(0,d[i],o[i]-bound),tuple((Q(int(j==i)),Q(0)) for j in range(3)))
+                        fs.append((key,-side));witness.append((path,polarity,key))
+                return ('leaf',tuple(fs))
+            assert op in ('union','intersection','subtract')
+            return (op,compile(n[1],path+('left',),polarity),compile(n[2],path+('right',),-polarity if op=='subtract' else polarity))
+        expr=compile(row['shape']);groups=dict(sorted(groups.items()))
+        def inside(n,s):
+            if n[0]=='leaf':return all(s[k]==v for k,v in n[1])
+            a,b=inside(n[1],s),inside(n[2],s)
+            return a or b if n[0]=='union' else a and b if n[0]=='intersection' else a and not b
+        def cert(t):
+            signs={k:sign_at(p,t) for k,(p,g) in groups.items()};zero=[k for k,s in signs.items() if not s]
+            # Q(alpha) element pairs (constant, coefficient). Exact reduction after every product.
+            def mul(x,y):
+                a,b=x;c,e=y
+                if t.q is not None:return ((a+b*t.q)*(c+e*t.q),Q(0))
+                A,B,C=t.p;z=b*e;return (a*c-z*C/A,a*e+b*c-z*B/A)
+            def nonzero(x):return bool(x[0]+x[1]*t.q) if t.q is not None else any(x)
+            def det(rows,cols):
+                v=[Q(0),Q(0)]
+                for perm in permutations(range(len(cols))):
+                    sign=(-1)**sum(perm[i]>perm[j] for i in range(len(perm)) for j in range(i+1,len(perm)));p=(Q(1),Q(0))
+                    for i,j in enumerate(perm):p=mul(p,rows[i][cols[j]])
+                    v[0]+=sign*p[0];v[1]+=sign*p[1]
+                return v
+            grad=[groups[k][1] for k in zero];minor=None
+            rank=0
+            for n in range(min(3,len(zero)),0,-1):
+                for rr in combinations(range(len(zero)),n):
+                    for cc in combinations(range(3),n):
+                        v=det([grad[i] for i in rr],cc);checked(*v)
+                        if nonzero(v):minor=[rr,cc,list(map(str,v))];rank=n;break
+                    if minor:break
+                if minor:break
+            base={'t':t.key(),'point':[t.affine(a,b).key() for a,b in zip(o,d)],'zero':[list(map(str,k)) for k in zero],'rank':rank,'minor':minor,'signs':[[list(map(str,k)),v] for k,v in signs.items()],'gradient':[[list(map(str,v)) for v in g] for g in grad]}
+            if rank!=len(zero):return dict(base,status='UNSUPPORTED_SINGULAR_BOUNDARY')
+            table={}
+            for v in product((-1,1),repeat=len(zero)):
+                table[v]=inside(expr,signs|dict(zip(zero,v)))
+            active=[]
+            for i,k in enumerate(zero):
+                if any(table[v]!=table[v[:i]+(-v[i],)+v[i+1:]] for v in table):active.append(k)
+            return dict(base,status='BOUNDARY' if len(set(table.values()))==2 else 'INTERIOR' if next(iter(table.values())) else 'EXTERIOR',support=[list(map(str,k)) for k in active],sectors=[[v,n] for v,n in table.items()])
+        events={Root(q=near),Root(q=far)};allpoly=[]
+        for k,(p,g) in groups.items():
+            rr=roots(*p);allpoly.append({'group':list(map(str,k)),'poly':list(map(str,p)),'roots':None if rr is None else [x.key() for x in rr]})
+            for t in rr or []:
+                if compare(Root(q=near),t)<=0 and compare(t,Root(q=far))<=0:events.add(t)
+        order=sorted(events,key=cmp_to_key(compare));points=[cert(t) for t in order if compare(t,Root(q=Q(0)))>0]
+        intervals=[]
+        for x,y in zip(order,order[1:]):
+            t=between(x,y);q=cert(Root(q=t));intervals.append(dict(lo=x.key(),hi=y.key(),**q))
+        singular=next((x for x in points+intervals if x['status']=='UNSUPPORTED_SINGULAR_BOUNDARY'),None)
+        interval=next((x for x in intervals if x['status']=='BOUNDARY'),None)
+        hit=next((x for x in points if x['status']=='BOUNDARY'),None)
+        status='UNSUPPORTED_SINGULAR_BOUNDARY' if singular else 'UNSUPPORTED_RAY_ON_SURFACE' if interval else 'HIT' if hit else 'MISS'
+        result=dict(name=row['name'],status=status,polynomials=allpoly,points=points,intervals=intervals,hit=hit if status=='HIT' else None)
+        return result
+
+    def require(cond,msg):
+        if not cond:raise ValueError(msg)
+    def number(x):
+        require(isinstance(x,(int,float)) and not isinstance(x,bool),'UNSUPPORTED_NUMERIC')
+        v=Q(x);require(abs(v)<=64 and v.denominator&(v.denominator-1)==0,'UNSUPPORTED_DOMAIN');return v
+
+    def shape_from_bytes(package,scene):
+        require(package.get('format')=='fgm-package/1' and package.get('interpreter')=='fgm-0/1','UNSUPPORTED_PACKAGE')
+        require(scene.get('mode')=='world' and len(scene.get('instances',[]))==1,'UNSUPPORTED_SCENE_SCOPE')
+        i=scene['instances'][0];require(scene.get('expr')==i['id'],'UNSUPPORTED_SCENE_SCOPE')
+        cs=package['model']['contributions'];require(len(cs)==1,'UNSUPPORTED_CONTRIBUTION_SCOPE')
+        c=cs[0];f=c['field'];require(f['op']=='program' and f['program']['version']=='fgm-0','UNSUPPORTED_FIELD')
+        arr=f['program']['nodes'];nodes={n['id']:n for n in arr};require(len(nodes)==len(arr),'DUPLICATE_NODE')
+        R=i['rotation'];require(len(R)==3 and all(len(r)==3 and all(type(v)==int and v in (-1,0,1) for v in r) and sum(abs(v) for v in r)==1 for r in R) and all(sum(abs(R[a][b]) for a in range(3))==1 for b in range(3)),'UNSUPPORTED_TRANSFORM')
+        det=sum((-1)**sum(p[a]>p[b] for a in range(3) for b in range(a+1,3))*R[0][p[0]]*R[1][p[1]]*R[2][p[2]] for p in permutations(range(3)))
+        require(det==1,'UNSUPPORTED_TRANSFORM');s=number(i['scale']);require(s in [Q(2)**e for e in range(-4,5)],'UNSUPPORTED_SCALE')
+        t=tuple(map(number,i['translation']));require(len(t)==3 and all(abs(v)<=16 for v in t),'UNSUPPORTED_TRANSLATION')
+        occurrences=[]
+        def val(k,typ):
+            n=nodes[k];require(n['type']==typ and n['op'] in ('constant','parameter'),'UNSUPPORTED_PARAMETER')
+            v=n['value'] if n['op']=='constant' else f['parameters'][k]
+            if typ=='vec3':require(isinstance(v,list) and len(v)==3,'UNSUPPORTED_VECTOR');return tuple(map(number,v))
+            return number(v)
+        def walk(k,off,path,pol,anc):
+            require(k not in anc and len(anc)<16,'UNSUPPORTED_PROGRAM_DEPTH');n=nodes[k];op=n['op'];stack=anc|{k}
+            if op in ('translate','material'):
+                if op=='translate':off=tuple(a+b for a,b in zip(off,val(n['offset'],'vec3')))
+                return walk(n['field'],off,path+['field'],pol,stack)
+            if op in ('union','intersection','subtract'):
+                return [op,walk(n['left'],off,path+['left'],pol,stack),walk(n['right'],off,path+['right'],-pol if op=='subtract' else pol,stack)]
+            require(op in ('box','sphere'),'UNSUPPORTED_PRIMITIVE')
+            center=[t[a]+s*sum(R[a][b]*off[b] for b in range(3)) for a in range(3)]
+            if op=='sphere':
+                h=val(n['radius'],'length');require(h>=Q(1,2**20),'UNSUPPORTED_RADIUS');size=s*h
+                require(all(abs(v)+size<=64 for v in center),'UNSUPPORTED_DOMAIN')
+            else:
+                h=val(n['halfSize'],'vec3');require(all(v>=Q(1,2**20) for v in h),'UNSUPPORTED_BOX')
+                # Independently derive extents from all transformed corners, not abs(R)*h.
+                corners=[[t[a]+s*sum(R[a][b]*(off[b]+h[b]*v[b]) for b in range(3)) for a in range(3)] for v in product((-1,1),repeat=3)]
+                require(all(abs(x)<=64 for p in corners for x in p),'UNSUPPORTED_DOMAIN')
+                size=[(max(p[a] for p in corners)-min(p[a] for p in corners))/2 for a in range(3)]
+            occurrences.append([i['id'],c['id'],k,path,[],pol]);require(len(occurrences)<=16,'OCCURRENCE_LIMIT')
+            return [op,center,size]
+        return walk(f['program']['root'],(Q(0),)*3,[],1,set()),occurrences
+
+    def sha(b):return hashlib.sha256(b).hexdigest()
+    def canon(x):return json.dumps(x,sort_keys=True,separators=(',',':')).encode()
+    require(len(argv)==3,'usage: oracle.py algebraic <inputs> <manifest-sha> <output>')
+    root=pathlib.Path(argv[0]);out=pathlib.Path(argv[2]);require(not out.exists(),'OUTPUT_EXISTS')
+    raw=(root/'manifest.json').read_bytes();require(sha(raw)==argv[1],'MANIFEST_IDENTITY');m=json.loads(raw)
+    require(m.get('schema')=='r0b-f06-algebraic/1','MANIFEST_SCHEMA');rows=m['rows'];ids=[r['id'] for r in rows]
+    require(bool(ids) and all(isinstance(k,str) and k for k in ids) and len(set(ids))==len(ids),'REPLAY_CARDINALITY')
+    pkgs={}
+    for k,v in m['packages'].items():
+        name=v['file'];require(pathlib.Path(name).name==name,'PACKAGE_PATH');b=(root/name).read_bytes();require(sha(b)==v['raw_sha256'],'PACKAGE_IDENTITY');pkgs[k]=json.loads(b)
+    scenes={}
+    for k,s in m['scenes'].items():
+        shape,occ=shape_from_bytes(pkgs[s['instances'][0]['package']],s);scenes[k]=(shape,occ)
+    results=[]
+    for row in rows:
+        shape,occ=scenes[row['scene']];r=row['ray'];require(len(r['o'])==3 and len(r['d'])==3 and all(abs(Q(v))<=64 for v in r['o']+r['d']) and any(map(Q,r['d'])) and 0<=Q(r['near'])<Q(r['far'])<=256,'UNSUPPORTED_RAY_DOMAIN')
+        result=algebraic_trace(dict(name=row['id'],shape=shape,**r));results.append({'id':row['id'],'result':result,'occurrences':occ})
+    require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
+    b=canon({'schema':'r0b-f06-algebraic-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b)
+    print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
+
 if __name__=='__main__':
     import sys
+    if len(sys.argv)>1 and sys.argv[1]=='algebraic':
+        raise SystemExit(b2c_algebraic_cli(sys.argv[2:]))
     raise SystemExit(b2b_fragment_cli(sys.argv[1:]))
