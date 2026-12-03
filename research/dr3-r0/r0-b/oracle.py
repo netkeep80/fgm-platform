@@ -738,12 +738,29 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
     from math import gcd,lcm,isqrt
     from functools import cmp_to_key
     from dataclasses import dataclass
-    class Budget(Exception): pass
+    import sys
+    active_query={'row':None,'scene':None,'stage':None}
+    class Budget(Exception):
+        def __init__(self,witness):
+            super().__init__('UNSUPPORTED_CERTIFICATE_BUDGET');self.witness=witness
 
     def checked(*xs):
         for x in xs:
-            x=Q(x)
-            if max(x.numerator.bit_length(),x.denominator.bit_length())>16384: raise Budget('UNSUPPORTED_CERTIFICATE_BUDGET')
+            x=Q(x);n=x.numerator.bit_length();d=x.denominator.bit_length()
+            if max(n,d)>16384:
+                raise Budget(dict(limit='integer_bits',maximum=16384,numerator_bits=n,denominator_bits=d,
+                                  numerator_hex=hex(x.numerator),denominator_hex=hex(x.denominator),
+                                  operation=sys._getframe(1).f_code.co_name))
+
+    def refinement_budget(operation,steps):
+        raise Budget(dict(limit='bisection_steps',maximum=4096,steps=steps,operation=operation))
+
+    def budget_guard(fn):
+        try:return fn()
+        except Budget as e:
+            print(json.dumps(dict(status='UNSUPPORTED_CERTIFICATE_BUDGET',query=active_query,
+                                  witness=e.witness,manifest_sha256=argv[1]),sort_keys=True),file=sys.stderr)
+            raise SystemExit(2) from None
 
     def primitive(a,b,c):
         checked(a,b,c)
@@ -797,7 +814,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             if b[1]<=a[0]:return 1
             if _==4096:break
             a=x.refine(a);b=y.refine(b)
-        raise Budget('UNSUPPORTED_CERTIFICATE_BUDGET')
+        refinement_budget('compare',4096)
 
     def sign_at(coeff,root):
         a,b,c=map(Q,coeff)
@@ -814,7 +831,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             if a[1]<b[0]:return (a[1]+b[0])/2
             if _==4096:break
             a=x.refine(a);b=y.refine(b)
-        raise Budget('UNSUPPORTED_CERTIFICATE_BUDGET')
+        refinement_budget('between',4096)
 
     from itertools import product,combinations,permutations
     import hashlib,json,pathlib
@@ -910,6 +927,18 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
         except (KeyError,TypeError,ValueError,ZeroDivisionError,OverflowError):
             raise ValueError('UNSUPPORTED_RAY_DOMAIN') from None
         require(all(abs(v)<=64 for v in o+d) and any(d) and 0<=near<far<=256,'UNSUPPORTED_RAY_DOMAIN')
+        checked(*o,*d,near,far)
+
+    def admit_scene(scene):
+        mode=scene['mode'];require(mode in ('world','opaque'),'SCENE_MODE');ins=scene['instances']
+        require(isinstance(ins,list) and 0<len(ins)<=8,'INSTANCE_LIMIT')
+        require(all(isinstance(i['id'],str) and i['id'] and i['id'].isascii() for i in ins),'INSTANCE_ID')
+        require(len({i['id'] for i in ins})==len(ins),'INSTANCE_LIMIT')
+        if mode=='opaque':require(scene['expr'] is None,'SCENE_EXPRESSION')
+        return mode,ins
+
+    def admit_owner(c):
+        require(type(c['priority'])==int and abs(c['priority'])<=2**53-1 and isinstance(c['id'],str) and c['id'] and c['id'].isascii() and isinstance(c['material'],str),'OWNER_FORMAT')
 
     def number(x):
         require(isinstance(x,(int,float)) and not isinstance(x,bool),'UNSUPPORTED_NUMERIC')
@@ -917,10 +946,10 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
 
     def shape_from_bytes(package,scene):
         require(package.get('format')=='fgm-package/1' and package.get('interpreter')=='fgm-0/1','UNSUPPORTED_PACKAGE')
-        require(scene.get('mode')=='world' and len(scene.get('instances',[]))==1,'UNSUPPORTED_SCENE_SCOPE')
+        mode,ins=admit_scene(scene);require(mode=='world' and len(ins)==1,'UNSUPPORTED_SCENE_SCOPE')
         i=scene['instances'][0];require(scene.get('expr')==i['id'],'UNSUPPORTED_SCENE_SCOPE')
         cs=package['model']['contributions'];require(len(cs)==1,'UNSUPPORTED_CONTRIBUTION_SCOPE')
-        c=cs[0];f=c['field'];require(f['op']=='program' and f['program']['version']=='fgm-0','UNSUPPORTED_FIELD')
+        c=cs[0];admit_owner(c);f=c['field'];require(f['op']=='program' and f['program']['version']=='fgm-0','UNSUPPORTED_FIELD')
         arr=f['program']['nodes'];nodes={n['id']:n for n in arr};require(len(nodes)==len(arr),'DUPLICATE_NODE')
         R=i['rotation'];require(len(R)==3 and all(len(r)==3 and all(type(v)==int and v in (-1,0,1) for v in r) and sum(abs(v) for v in r)==1 for r in R) and all(sum(abs(R[a][b]) for a in range(3))==1 for b in range(3)),'UNSUPPORTED_TRANSFORM')
         det=sum((-1)**sum(p[a]>p[b] for a in range(3) for b in range(a+1,3))*R[0][p[0]]*R[1][p[1]]*R[2][p[2]] for p in permutations(range(3)))
@@ -993,8 +1022,9 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             a=x.bracket()
             for _ in range(4097):
                 if a[1]-a[0]<=Q(1,2**60):return float((a[0]+a[1])/2)
+                if _==4096:break
                 a=x.refine(a)
-            raise Budget('UNSUPPORTED_CERTIFICATE_BUDGET')
+            refinement_budget('normal_approximation',4096)
         normal={'kind':'NONUNIQUE_NORMAL'}
         if len(orientation)==1 and len(support)==1:
             k,side=orientation[0];p=list(map(rk,hit['point']))
@@ -1053,7 +1083,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             require(0<len(cs)<=8 and len({c['id'] for c in cs})==len(cs),'CONTRIBUTION_LIMIT')
             parts=[];owners=[]
             for c in sorted(cs,key=lambda c:c['id']):
-                require(type(c['priority'])==int and isinstance(c['id'],str) and isinstance(c['material'],str),'OWNER_FORMAT')
+                admit_owner(c)
                 single=dict(pkg,model=dict(pkg['model'],contributions=[c]));shape,paths=shape_from_bytes(single,dict(mode='world',expr=e,instances=[i]))
                 key=(e,c['id']);counts[key]=counts.get(key,0)+len(paths);require(counts[key]<=16,'OCCURRENCE_LIMIT')
                 occ.extend([x[:4]+[list(sp),x[5]*pol] for x in paths]);parts.append(shape);owners.append(['owner',(e,c['id'],c['material'],c['priority']),shape])
@@ -1072,10 +1102,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
     def multi_cli(m,pkgs):
         require(m['schema']=='r0b-f06-multi/1','MANIFEST_SCHEMA');scenes={}
         for k,scene in m['scenes'].items():
-            mode=scene['mode'];require(mode in ('world','opaque'),'SCENE_MODE');ins=scene['instances']
-            require(0<len(ins)<=8 and len({i['id'] for i in ins})==len(ins),'INSTANCE_LIMIT')
-            require(all(isinstance(i['id'],str) and i['id'] and i['id'].isascii() for i in ins),'INSTANCE_ID')
-            if mode=='opaque':require(scene['expr'] is None,'SCENE_EXPRESSION')
+            mode,ins=admit_scene(scene)
             # Canonical ordering for placement-list permutation of the same snapshot.
             snapshot={'sceneSha256':sha(canon(dict(scene,instances=sorted(ins,key=lambda i:i['id'])))),
                       'bindings':[[i['id'],m['packages'][i['package']]['raw_sha256'],sha(canon(pkgs[i['package']]['model'])),sha(canon(i))] for i in sorted(ins,key=lambda i:i['id'])]}
@@ -1083,6 +1110,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             scenes[k]=(mode,snapshot,graphs)
         out=[]
         for row in m['rows']:
+            active_query.update(row=row['id'],scene=row['scene'],stage='multi')
             mode,snapshot,graphs=scenes[row['scene']];r=row['ray'];admit_ray(r)
             parts=[]
             for i,shape,occ,owners in graphs:
@@ -1145,7 +1173,8 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             return dict(status=status,selected=hit if status=='HIT' else None)
         out=[]
         for row in m['rows']:
-            r=row['ray'];admit_ray(r);scene=m['scenes'][row['scene']];mode=scene['mode'];ins=sorted(scene['instances'],key=lambda x:x['id'])
+            active_query.update(row=row['id'],scene=row['scene'],stage='fragment')
+            r=row['ray'];admit_ray(r);scene=m['scenes'][row['scene']];mode,ins=admit_scene(scene);ins=sorted(ins,key=lambda x:x['id'])
             snapshot={'sceneSha256':sha(canon(dict(scene,instances=ins))), 'bindings':[[i['id'],m['packages'][i['package']]['raw_sha256'],sha(canon(pkgs[i['package']]['model'])),sha(canon(i))] for i in ins]}
             graphs=[(None,*multi_compile(pkgs,scene,scene['expr']))] if mode=='world' else [(i,*multi_compile(pkgs,scene,i['id'])) for i in ins]
             levels=[]
@@ -1195,20 +1224,21 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
     for k,v in m['packages'].items():
         name=v['file'];require(pathlib.Path(name).name==name,'PACKAGE_PATH');b=(root/name).read_bytes();require(sha(b)==v['raw_sha256'],'PACKAGE_IDENTITY');pkgs[k]=json.loads(b)
     if fragment:
-        results=fragment_cli(m,pkgs);require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
+        results=budget_guard(lambda:fragment_cli(m,pkgs));require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
         b=canon({'schema':'r0b-f06-fragment-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b);print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
     if multi:
-        results=multi_cli(m,pkgs);require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
+        results=budget_guard(lambda:multi_cli(m,pkgs));require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
         b=canon({'schema':'r0b-f06-multi-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b);print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
     scenes={}
     for k,s in m['scenes'].items():
         shape,occ=shape_from_bytes(pkgs[s['instances'][0]['package']],s);scenes[k]=(shape,occ)
     results=[]
     for row in rows:
-        shape,occ=scenes[row['scene']];r=row['ray'];admit_ray(r)
-        result=algebraic_trace(dict(name=row['id'],shape=shape,**r));record={'id':row['id'],'result':result,'occurrences':occ}
+        active_query.update(row=row['id'],scene=row['scene'],stage='c2' if c2 else 'single')
+        shape,occ=scenes[row['scene']];r=row['ray'];budget_guard(lambda:admit_ray(r))
+        result=budget_guard(lambda:algebraic_trace(dict(name=row['id'],shape=shape,**r)));record={'id':row['id'],'result':result,'occurrences':occ}
         if c2:
-            scene=m['scenes'][row['scene']];pkg=scene['instances'][0]['package'];record['c2']=c2_certificate(result['hit'],shape,occ,pkgs[pkg],scene,m['packages'][pkg]['raw_sha256'])
+            scene=m['scenes'][row['scene']];pkg=scene['instances'][0]['package'];record['c2']=budget_guard(lambda:c2_certificate(result['hit'],shape,occ,pkgs[pkg],scene,m['packages'][pkg]['raw_sha256']))
         results.append(record)
     require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
     b=canon({'schema':'r0b-f06-c2-result/1' if c2 else 'r0b-f06-algebraic-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b)
