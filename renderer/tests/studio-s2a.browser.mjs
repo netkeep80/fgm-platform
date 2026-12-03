@@ -250,6 +250,46 @@ try{
   metrics=JSON.parse(await page.locator("#metrics").textContent());
   assert.equal(metrics.occupied,18);
   console.log("STUDIO_S2A_LOCAL_FILE_PASS");
+  // OP2: actual local-file PCK -> WASM R04/R05 -> bounded optical hypothesis.
+  const treeFiles=studioCellFixture(),treePck=[0];let cursor=0;
+  for(let y=0;y<40;y++)for(let x=0;x<32;x++){
+    const trunk=x>=15&&x<=16&&y>=16&&y<=30;
+    const crown=[[12,16,6],[20,16,6],[16,10,5]].some(([u,v,r])=>(x+.5-u)**2+(y+.5-v)**2<r*r);
+    if(!trunk&&!crown)continue;
+    let skip=y*32+x-cursor;
+    while(skip>0){const n=Math.min(255,skip);treePck.push(254,n);skip-=n}
+    treePck.push(crown?91:42);cursor=y*32+x+1;
+  }
+  treePck.push(255);treeFiles.pck=Buffer.from(treePck);
+  treeFiles.palette.set([28,17,5],42*3);treeFiles.palette.set([13,49,10],91*3);
+  await page.locator("#local-files").setInputFiles(Object.entries(treeFiles).map(([name,buffer])=>
+    ({name,mimeType:"application/octet-stream",buffer})));
+  for(const id of ["map","loft","pck","tab","palette"])await page.locator("#"+id).selectOption(id);
+  await page.locator("#dataset-lines").fill("BLANKS=blanks\nTERRAIN=terrain");
+  await page.locator("#sprite-dataset").fill("TERRAIN");
+  await page.locator("#part").selectOption("object");
+  await page.locator("#run").click();await waitState("COMPLETED");
+  const op2Baseline=await page.locator("#metrics").textContent();
+  await page.locator("#op2-fit").click();
+  await page.waitForFunction(()=>document.querySelector("#op2-status").dataset.state==="OP2_READY");
+  assert.equal(await view.inputValue(),"optical");
+  assert.equal(await page.locator("#op2-export").isEnabled(),true);
+  assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
+  assert.equal(await page.locator("#downloads button").count(),4);
+  const preview=page.locator("#preview"),beforeOptical=await preview.evaluate(c=>c.toDataURL());
+  const rect=await preview.boundingBox();
+  await page.mouse.move(rect.x+rect.width*.6,rect.y+rect.height*.5);await page.mouse.down();
+  await page.mouse.move(rect.x+rect.width*.6+60,rect.y+rect.height*.5+25);await page.mouse.up();
+  const rotated=await preview.evaluate(c=>c.toDataURL());assert.notEqual(rotated,beforeOptical);
+  await page.mouse.wheel(0,-150);await page.waitForFunction(old=>document.querySelector("#preview").toDataURL()!==old,rotated);
+  await view.selectOption("optical-compare");assert.ok(await pixelsWithColor(green)>0);
+  await view.selectOption("original");assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
+  await page.locator("#sprite-dataset").fill("UNKNOWN");
+  assert.equal(await page.locator("#op2-export").isDisabled(),true);
+  assert.equal(await page.locator('#view-mode option[value="optical"]').isDisabled(),true);
+  // Restore the pre-OP2 test presentation state for the next historical case.
+  await view.selectOption("overlay");
+  console.log("STUDIO_OP2_OPTICAL_TREE_PASS");
   // Negative source identity: valid bytes are not enough when the binding is wrong.
   await page.locator("#sprite-dataset").fill("UNKNOWN");
   await page.locator("#run").click();
