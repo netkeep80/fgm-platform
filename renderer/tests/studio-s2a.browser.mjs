@@ -321,7 +321,8 @@ try{
   assert.equal(recipe.binding.scope,"MANUAL_CELL");
   assert.equal(recipe.binding.sourcePartRef,null);
   assert.equal(recipe.modelSha256,createHash("sha256").update(await g1Save(page,"#op2-export")).digest("hex"));
-  await page.locator("#run").click();await waitState("COMPLETED");
+  await page.locator("#run").click();
+  await g1Wait(page,"FORM_UNSELECTED");await waitState("COMPLETED");
   assert.equal(await page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED");
   await g1Load(page,recipeBytes);await g1Wait(page,"OP2_READY");
   assert.deepEqual(await g1Save(page),recipeBytes,"rebuild same native source and local recipe");
@@ -341,7 +342,7 @@ try{
     await page.locator("#dataset-lines").fill("BLANKS=blanks\nTERRAIN=terrain");
     await page.locator("#sprite-dataset").fill("TERRAIN");
     await page.locator("#part").selectOption("object");
-    await page.locator("#run").click();await waitState("COMPLETED");
+    await page.locator("#run").click();await g1Wait(page,"FORM_UNSELECTED");await waitState("COMPLETED");
   };
   await g1Files({...treeFiles,map:changedMap});
   await page.locator("#op2-fit").click();await g1Wait(page,"OP2_READY");
@@ -358,7 +359,7 @@ try{
     const text=File.prototype.text;
     File.prototype.text=function(){
       if(this.name!=="g1-delayed.json")return text.call(this);
-      return new Promise(resolve=>{window.__g1Release=()=>{File.prototype.text=text;resolve(text.call(this))}});
+      return new Promise(resolve=>{window.__g1Release=async()=>{File.prototype.text=text;resolve(await text.call(this))}});
     };
   });
   await g1Load(page,recipeBytes,"g1-delayed.json");
@@ -404,6 +405,7 @@ try{
     await g1Page.waitForFunction(()=>document.querySelectorAll('#source-grid button[data-part="object"]').length===2);
     const runG1=async()=>{
       await g1Page.locator("#run").click();
+      await g1Wait(g1Page,"FORM_UNSELECTED");
       await g1Page.waitForFunction(()=>document.querySelector("#status").dataset.state==="COMPLETED",null,{timeout:60000});
       assert.equal(await g1Page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED");
       await g1Page.locator("#op2-fit").click();await g1Wait(g1Page,"OP2_READY");
