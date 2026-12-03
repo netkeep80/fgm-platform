@@ -251,3 +251,304 @@ def b2b_oracle(scene, packages, ray):
     status='UNSUPPORTED_RAY_ON_SURFACE' if any(r['status']=='UNSUPPORTED_RAY_ON_SURFACE' for r in parts.values()) else 'HIT' if hs else 'MISS'
     return {'status':status,'hit':min(hs,key=order) if status=='HIT' else None,'parts':parts}
 # END B2B1 ORACLE
+
+# Integrated research entrypoint. Separate lexical namespace keeps B1/B2a/B2b.1 functions unchanged.
+def b2b_fragment_cli(argv):
+    from types import SimpleNamespace
+    PACKAGES={}
+    # B2b.2 independent planar surface extraction: regular closed box scene.
+    from fractions import Fraction as Q
+    from itertools import product
+    from bisect import bisect_right
+    import hashlib,json,sys,pathlib
+
+    def canonical(x):return json.dumps(x,sort_keys=True,separators=(',',':'),ensure_ascii=True).encode()
+    def sha(b):return hashlib.sha256(b).hexdigest()
+    def floor(x):return x.numerator//x.denominator
+    class Extract:
+        def __init__(self,scene,packages,expr,namespace):
+            self.scene=scene;self.ns=namespace;self.instances={i['id']:i for i in scene['instances']};self.leaves=[]
+            self.graph=self.compile(expr)
+            self.planes=[sorted({b[k] for l in self.leaves for b in (l['lo'],l['hi'])}) for k in range(3)]
+            # Fixed h=1, level 0 in namespace. World coordinates of its grid planes.
+            i=self.instances.get(namespace);self.step=Q(i['scale']) if i else Q(1);self.origin=list(map(Q,i['translation'])) if i else [Q(0)]*3
+            self.axes=[]
+            for k,ps in enumerate(self.planes):
+                a=floor((ps[0]-self.origin[k])/self.step)-1;b=floor((ps[-1]-self.origin[k])/self.step)+2
+                self.axes.append(sorted(set(ps)|{self.origin[k]+self.step*j for j in range(a,b+1)}))
+            self.cells={}
+            for idx in product(*(range(len(a)-1) for a in self.axes)):
+                p=[(self.axes[k][j]+self.axes[k][j+1])/2 for k,j in enumerate(idx)]
+                self.cells[idx]=self.evaluate(self.graph,p)
+            self.patches=[]
+            for k,ax in enumerate(self.axes):
+                other=[a for a in range(3) if a!=k]
+                for n,x in enumerate(ax[1:-1],1):
+                    for u,v in product(*(range(len(self.axes[a])-1) for a in other)):
+                        idx=[0]*3;idx[other[0]]=u;idx[other[1]]=v;idx[k]=n-1;l=self.cells[tuple(idx)];idx[k]=n;r=self.cells[tuple(idx)]
+                        if bool(l)==bool(r):continue
+                        lo=[Q(0)]*3;hi=[Q(0)]*3;lo[k]=hi[k]=x
+                        for a,j in zip(other,(u,v)):lo[a]=self.axes[a][j];hi[a]=self.axes[a][j+1]
+                        mid=[(a+b)/2 for a,b in zip(lo,hi)];g=self.grid(mid)
+                        cell=tuple(floor(a) for a in g)
+                        self.patches.append((k,x,1 if l else -1,tuple(lo),tuple(hi),cell))
+            self.minidx=[min((p[5][k] for p in self.patches),default=0) for k in range(3)]
+            self.maxidx=[max((p[5][k] for p in self.patches),default=0) for k in range(3)]
+        def grid(self,p):
+            if self.ns=='world':return p
+            i=self.instances[self.ns];v=[x-y for x,y in zip(p,self.origin)];return [sum(i['rotation'][j][k]*v[j] for j in range(3))/self.step for k in range(3)]
+        def compile(self,e,sp=(),pol=1):
+            if not isinstance(e,str):
+                op,l,r=e;return op,self.compile(l,sp+('left',),pol),self.compile(r,sp+('right',),-pol if op=='subtract' else pol)
+            i=self.instances[e];idx=[]
+            for c in PACKAGES[i['package']]['model']['contributions']:
+                f=c['field'];nodes={n['id']:n for n in f['program']['nodes']};n=nodes[f['program']['root']];off=[Q(0)]*3;path=[]
+                def vec(id):
+                    v=nodes[id];return list(map(Q,v['value'] if v['op']=='constant' else f['parameters'][id]))
+                while n['op'] in ('translate','material'):
+                    if n['op']=='translate':off=[a+b for a,b in zip(off,vec(n['offset']))]
+                    path.append('field');n=nodes[n['field']]
+                assert n['op']=='box';h=vec(n['halfSize']);s=Q(i['scale']);t=list(map(Q,i['translation']));R=i['rotation']
+                # Transform all eight corners instead of the prior oracle's extent formula.
+                corners=[tuple(t[a]+s*sum(R[a][b]*(off[b]+h[b]*sign[b]) for b in range(3)) for a in range(3)) for sign in product((-1,1),repeat=3)]
+                l={'lo':tuple(min(p[a] for p in corners) for a in range(3)),'hi':tuple(max(p[a] for p in corners) for a in range(3)),'id':(e,c['id'],n['id'],tuple(path),sp,pol),'owner':(e,c['id'],c['material'],c['priority'])}
+                idx.append(len(self.leaves));self.leaves.append(l)
+            return 'package',idx
+        def evaluate(self,g,p):
+            if g[0]=='package':return frozenset(self.leaves[i]['owner'] for i in g[1] if all(a<x<b for a,x,b in zip(self.leaves[i]['lo'],p,self.leaves[i]['hi'])))
+            a=self.evaluate(g[1],p);b=self.evaluate(g[2],p)
+            return a|b if g[0]=='union' else (a|b if a and b else frozenset()) if g[0]=='intersection' else a if not b else frozenset()
+        def groups(self,n):
+            buckets=[[] for _ in range(n**3)]
+            for patch in self.patches:
+                ix=[min(n-1,(patch[5][k]-self.minidx[k])*n//(self.maxidx[k]-self.minidx[k]+1)) for k in range(3)]
+                buckets[(ix[0]*n+ix[1])*n+ix[2]].append(patch)
+            return buckets
+        @staticmethod
+        def cross(p,o,d,near,far):
+            k,x,side,lo,hi,cell=p
+            if d[k]:
+                t=(x-o[k])/d[k]
+                if near<=t<=far and t>0 and all(a<=u+t*v<=b for a,b,u,v in zip(lo,hi,o,d)):return t,t
+            elif o[k]==x:
+                a,b=near,far
+                for j in range(3):
+                    if d[j]:
+                        ts=sorted(((lo[j]-o[j])/d[j],(hi[j]-o[j])/d[j]));a=max(a,ts[0]);b=min(b,ts[1])
+                    elif not lo[j]<=o[j]<=hi[j]:return None
+                if a<=b and b>0:return a,b
+            return None
+        def certificate(self,t,p,incident):
+            # Exposed face atoms supply support; all incident negative arrangement cells supply owner set.
+            sup={}
+            for k,x,side,*_ in incident:sup.setdefault((k,x),set()).add(side)
+            support=[[[k,str(x)],sorted(s)] for (k,x),s in sorted(sup.items())]
+            ws=[]
+            for l in self.leaves:
+                if all(a<=x<=b for a,x,b in zip(l['lo'],p,l['hi'])):
+                    for k in range(3):
+                        for s,x in ((-1,l['lo'][k]),(1,l['hi'][k])):
+                            if p[k]==x:ws.append((*l['id'],k,x,s))
+            active=sorted(w for w in ws if (w[6],w[7]) in sup)
+            def wire(w):return [*w[:3],list(w[3]),list(w[4]),w[5],[w[6],str(w[7])],w[8]]
+            choices=[]
+            for ax,x in zip(self.axes,p):
+                j=bisect_right(ax,x)-1
+                choices.append([j-1,j] if ax[j]==x else [j])
+            owners=set()
+            for idx in product(*choices):
+                c=self.cells.get(idx,())
+                if c:owners.add(min(c,key=rank))
+            sig=[sha(canonical(self.scene)),self.scene['mode'],support,list(map(wire,active))];key=[sig,list(map(str,p))]
+            addr=[[self.ns,'1',lev,[str(floor(x*2**lev)) for x in self.grid(p)]] for lev in range(3)]
+            return dict(t=str(t),point=list(map(str,p)),support=support,zeroWitnessSet=list(map(wire,sorted(ws))),boundaryPrimitiveId=list(map(wire,active)),owners=[list(w) for w in sorted(owners)],globalHitKey=key,addresses=addr,boundaryFragmentId=[[key,a] for a in addr])
+        def trace(self,ray,n,reverse):
+            o=list(map(Q,ray['o']));d=list(map(Q,ray['d']));near,far=map(Q,(ray['near'],ray['far']));hits=[]
+            buckets=self.groups(n)
+            for group in (reversed(buckets) if reverse else buckets):
+                for patch in (reversed(group) if reverse else group):
+                    v=self.cross(patch,o,d,near,far)
+                    if v:hits.append((v,patch))
+            if any(a<b for (a,b),p in hits):return {'status':'UNSUPPORTED_RAY_ON_SURFACE','hit':None}
+            if not hits:return {'status':'MISS','hit':None}
+            t=min(a for (a,b),p in hits);p=[a+t*b for a,b in zip(o,d)]
+            return {'status':'HIT','hit':self.certificate(t,p,[patch for (a,b),patch in hits if a==t])}
+    def rank(w):return -w[3],w[0],w[1]
+    FIELDS=['t','point','support','zeroWitnessSet','boundaryPrimitiveId','owners','globalHitKey','addresses','boundaryFragmentId']
+    def projection(r):return {'status':r['status'],'hit':{k:r['hit'][k] for k in FIELDS} if r['hit'] else None}
+    def global_main(root, output):
+        root=pathlib.Path(root);frozen=json.loads((root/'manifest.json').read_bytes());PACKAGES.clear()
+        for name,desc in frozen['packages'].items():
+            raw=(root/desc['file']).read_bytes();assert sha(raw)==desc['raw_sha256'];PACKAGES[name]=json.loads(raw)
+        reference=json.loads((root/'reference.json').read_bytes());scenes=frozen['scenes'];cache={};stats={};rows=[]
+        for row,ref in zip(frozen['rows'],reference):
+            assert row['id']==ref['id'];name=row['scene'];scene=scenes[name]
+            if name not in cache:
+                cache[name]=[Extract(scene,PACKAGES,scene['expr'],'world')] if scene['mode']=='world' else [Extract(scene,PACKAGES,i['id'],i['id']) for i in scene['instances']]
+                stats[name]=[{'namespace':x.ns,'patches':len(x.patches),'cells':len(x.cells),'nonempty_groups':[sum(bool(g) for g in x.groups(n)) for n in (1,2,4)]} for x in cache[name]]
+            expected=projection(ref['reference']);variants=[]
+            for n in (1,2,4):
+                for rev in (False,True):
+                    rr=[x.trace(row['ray'],n,rev) for x in (reversed(cache[name]) if rev else cache[name])];hs=[r['hit'] for r in rr if r['status']=='HIT'];status='UNSUPPORTED_RAY_ON_SURFACE' if any(r['status']=='UNSUPPORTED_RAY_ON_SURFACE' for r in rr) else 'HIT' if hs else 'MISS'
+                    hit=min(hs,key=lambda h:(Q(h['t']),*min(map(rank,h['owners'])))) if status=='HIT' else None
+                    variants.append({'groups':n**3,'reverse':rev,'result':{'status':status,'hit':hit}})
+            rows.append({'id':row['id'],'pass':all(v['result']==expected for v in variants),'expected':expected,'variants':variants})
+        report={'rows':rows,'stats':stats};b=canonical(report);pathlib.Path(output).write_bytes(b);print(json.dumps({'sha256':sha(b),'rows':len(rows),'variants':len(rows)*6,'pass':sum(r['pass'] for r in rows),'failed':[r['id'] for r in rows if not r['pass']],'patches':sum(x['patches'] for a in stats.values() for x in a)}))
+
+    F=SimpleNamespace(Extract=Extract,sha=sha,canonical=canonical,floor=floor,rank=rank,projection=projection,PACKAGES=PACKAGES)
+    """B2b.3: local adaptive planar extraction, separate from global arrangement.
+    Each leaf cube intersects supports with its own bounds; no global labelled cell
+    array or pre-extracted global patch list is consulted for candidate geometry.
+    """
+    from fractions import Fraction as Q
+    from itertools import product, combinations
+    from collections import defaultdict
+    from bisect import bisect_left, bisect_right
+    import hashlib,json,pathlib,sys
+
+
+    class Local(F.Extract):
+        def __init__(self, scene, packages, expr, namespace, layout):
+            self.scene=scene; self.ns=namespace
+            self.instances={i['id']:i for i in scene['instances']}; self.leaves=[]
+            self.graph=self.compile(expr)
+            self.planes=[sorted({b[k] for l in self.leaves for b in (l['lo'],l['hi'])}) for k in range(3)]
+            i=self.instances.get(namespace); self.step=Q(i['scale']) if i else Q(1)
+            self.origin=list(map(Q,i['translation'])) if i else [Q(0)]*3
+            self.R=i['rotation'] if i else [[1,0,0],[0,1,0],[0,0,1]]
+            # Project the bounding box only to enumerate a padded finite cover.
+            corners=[self.grid(p) for p in product(*[(v[0],v[-1]) for v in self.planes])]
+            lo=[F.floor(min(p[k] for p in corners))-1 for k in range(3)]
+            hi=[F.floor(max(p[k] for p in corners))+1 for k in range(3)]
+            self.tiles=[]; self.patches=[]; self.storage=[]; self.samples=0
+            self.layout=layout
+            def subdivide(level,idx):
+                # Uniform coarse, uniform fine, or deterministic 2:1/4:1 mixed hierarchy.
+                refine=(layout=='fine' and level==0) or (layout=='mixed' and level==0 and sum(idx)%3!=0) or (layout=='mixed' and level==1 and sum(idx)%4==0)
+                if refine:
+                    for b in product((0,1),repeat=3):subdivide(level+1,tuple(2*a+c for a,c in zip(idx,b)))
+                else:self.tiles.append((level,idx))
+            for idx in product(*(range(a,b+1) for a,b in zip(lo,hi))):subdivide(0,idx)
+            assert len(set(self.tiles))==len(self.tiles)
+            for level,idx in self.tiles:
+                self.extract_cube(level,idx)
+            self.minidx=[min((p[5][k] for p in self.patches),default=0) for k in range(3)]
+            self.maxidx=[max((p[5][k] for p in self.patches),default=0) for k in range(3)]
+        def to_world(self,p):
+            return tuple(self.origin[a]+self.step*sum(self.R[a][k]*p[k] for k in range(3)) for a in range(3))
+        def adjacent(self,a,x,side):
+            ps=self.planes[a];j=bisect_left(ps,x) if side<0 else bisect_right(ps,x)
+            if side<0 and j>0:return (x+ps[j-1])/2
+            if side>0 and j<len(ps):return (x+ps[j])/2
+            return x+side
+        def extract_cube(self,level,idx):
+            edge=Q(1,2**level)
+            corners=[self.to_world(tuple(edge*(i+b) for i,b in zip(idx,bits))) for bits in product((0,1),repeat=3)]
+            lo=[min(p[a] for p in corners) for a in range(3)];hi=[max(p[a] for p in corners) for a in range(3)]
+            local=[sorted({lo[a],hi[a]}|{x for x in self.planes[a] if lo[a]<x<hi[a]}) for a in range(3)]
+            for a in range(3):
+                b,c=[j for j in range(3) if j!=a]
+                for x in (x for x in self.planes[a] if lo[a]<=x<=hi[a]):
+                    # Surface exactly on cube boundary belongs to one half-open cube,
+                    # even when the occupied side is in the other cube.
+                    mid=[(u+v)/2 for u,v in zip(lo,hi)];mid[a]=x
+                    if tuple(F.floor(t/edge) for t in self.grid(mid))!=idx:continue
+                    for j,k in product(range(len(local[b])-1),range(len(local[c])-1)):
+                        l=list(lo);h=list(hi);l[a]=h[a]=x;l[b],h[b]=local[b][j:j+2];l[c],h[c]=local[c][k:k+2]
+                        p=[(u+v)/2 for u,v in zip(l,h)]
+                        left=p.copy();right=p.copy();left[a]=self.adjacent(a,x,-1);right[a]=self.adjacent(a,x,1)
+                        A=self.evaluate(self.graph,left);B=self.evaluate(self.graph,right);self.samples+=2
+                        if bool(A)==bool(B):continue
+                        self.patches.append((a,x,1 if A else -1,tuple(l),tuple(h),tuple(F.floor(t) for t in self.grid(p))))
+                        self.storage.append((level,idx))
+        def certificate(self,t,p,incident):
+            # Independently derive material from actual open sectors, not the global
+            # labelled-cell table. Retain canonical C2 identity and address rules.
+            sup={}
+            for k,x,side,*_ in incident:sup.setdefault((k,x),set()).add(side)
+            support=[[[k,str(x)],sorted(s)] for (k,x),s in sorted(sup.items())]
+            ws=[]
+            for l in self.leaves:
+                if all(a<=x<=b for a,x,b in zip(l['lo'],p,l['hi'])):
+                    for k in range(3):
+                        for s,x in ((-1,l['lo'][k]),(1,l['hi'][k])):
+                            if p[k]==x:ws.append((*l['id'],k,x,s))
+            active=sorted(w for w in ws if (w[6],w[7]) in sup)
+            def wire(w):return [*w[:3],list(w[3]),list(w[4]),w[5],[w[6],str(w[7])],w[8]]
+            choices=[[self.adjacent(a,x,-1),self.adjacent(a,x,1)] if x in self.planes[a] else [x] for a,x in enumerate(p)]
+            owners={min(c,key=F.rank) for u in product(*choices) if (c:=self.evaluate(self.graph,u))}
+            sig=[F.sha(F.canonical(self.scene)),self.scene['mode'],support,list(map(wire,active))];key=[sig,list(map(str,p))]
+            addr=[[self.ns,'1',lev,[str(F.floor(x*2**lev)) for x in self.grid(p)]] for lev in range(3)]
+            return dict(t=str(t),point=list(map(str,p)),support=support,zeroWitnessSet=list(map(wire,sorted(ws))),boundaryPrimitiveId=list(map(wire,active)),owners=[list(w) for w in sorted(owners)],globalHitKey=key,addresses=addr,boundaryFragmentId=[[key,a] for a in addr])
+
+    def area(p):
+        a=p[0];l,h=p[3:5];b,c=[j for j in range(3) if j!=a]
+        return (h[b]-l[b])*(h[c]-l[c])
+    def overlap(p,q):
+        if p[:3]!=q[:3]:return Q(0)
+        a=p[0];l,h=p[3:5];L,H=q[3:5];b,c=[j for j in range(3) if j!=a]
+        return max(Q(0),min(h[b],H[b])-max(l[b],L[b]))*max(Q(0),min(h[c],H[c])-max(l[c],L[c]))
+    def cover(ref,got):
+        A=defaultdict(list);B=defaultdict(list)
+        for p in ref:A[p[:3]].append(p)
+        for p in got:B[p[:3]].append(p)
+        # Exact oriented area equality in both directions and no duplicate area.
+        missing=excess=duplicate=Q(0)
+        for key in A.keys()|B.keys():
+            aa=A[key];bb=B[key]
+            missing+=sum(max(Q(0),area(p)-sum(overlap(p,q) for q in bb)) for p in aa)
+            excess+=sum(max(Q(0),area(q)-sum(overlap(p,q) for p in aa)) for q in bb)
+            duplicate+=sum(overlap(p,q) for p,q in combinations(bb,2))
+        return [str(v) for v in (missing,excess,duplicate)]
+    def wire_patch(p,storage):
+        return [p[0],str(p[1]),p[2],list(map(str,p[3])),list(map(str,p[4])),list(p[5]),[storage[0],list(storage[1])]]
+    def run(root,manifest_hash,ref_hash):
+        root=pathlib.Path(root);mraw=(root/'manifest.json').read_bytes();rraw=(root/'reference.json').read_bytes()
+        assert F.sha(mraw)==manifest_hash and F.sha(rraw)==ref_hash
+        m=json.loads(mraw);ref=json.loads(rraw);assert len(m['rows'])==len(ref)
+        F.PACKAGES.clear()
+        for name,desc in m['packages'].items():
+            b=(root/desc['file']).read_bytes();assert F.sha(b)==desc['raw_sha256'];F.PACKAGES[name]=json.loads(b)
+        cache={};stats={};results=[]
+        for row,r in zip(m['rows'],ref):
+            assert row['id']==r['id'];name=row['scene'];s=m['scenes'][name]
+            if name not in cache:
+                specs=[(s['expr'],'world')] if s['mode']=='world' else [(i['id'],i['id']) for i in s['instances']]
+                cache[name]={};stats[name]={}
+                for layout in ('coarse','fine','mixed'):
+                    cache[name][layout]=[];stats[name][layout]=[]
+                    for e,ns in specs:
+                        c=Local(s,F.PACKAGES,e,ns,layout);g=F.Extract(s,F.PACKAGES,e,ns)
+                        coverage=cover(g.patches,c.patches)
+                        cache[name][layout].append(c)
+                        stats[name][layout].append({'namespace':ns,'cells':len(c.tiles),'levels':{str(l):sum(k==l for k,_ in c.tiles) for l in range(3)},'samples':c.samples,'patches':len(c.patches),'coverage':coverage,'patch_records':[wire_patch(p,k) for p,k in zip(c.patches,c.storage)]})
+            expected=F.projection(r['reference']);variants=[]
+            for layout,cs in cache[name].items():
+                for reverse in (False,True):
+                    rr=[c.trace(row['ray'],4,reverse) for c in (reversed(cs) if reverse else cs)]
+                    hs=[q['hit'] for q in rr if q['status']=='HIT'];st='UNSUPPORTED_RAY_ON_SURFACE' if any(q['status']=='UNSUPPORTED_RAY_ON_SURFACE' for q in rr) else 'HIT' if hs else 'MISS'
+                    hit=min(hs,key=lambda h:(Q(h['t']),*min(map(F.rank,h['owners'])))) if st=='HIT' else None
+                    variants.append({'layout':layout,'reverse':reverse,'result':{'status':st,'hit':hit}})
+            results.append({'id':row['id'],'expected':expected,'variants':variants,'pass':all(v['result']==expected for v in variants)})
+        return {'stats':stats,'rows':results}
+
+    if len(argv)!=5 or argv[0] not in ('global','local'):
+        raise SystemExit('usage: python oracle.py {global|local} <inputs> <manifest-sha> <reference-sha> <output>')
+    mode,root,mhash,rhash,output=argv
+    root=pathlib.Path(root);output=pathlib.Path(output)
+    if output.exists(): raise SystemExit('output already exists')
+    if sha((root/'manifest.json').read_bytes())!=mhash or sha((root/'reference.json').read_bytes())!=rhash:
+        raise SystemExit('input identity mismatch')
+    if mode=='global':
+        global_main(root,output)
+        report=json.loads(output.read_bytes())
+        return int(not all(r['pass'] for r in report['rows']))
+    report=run(root,mhash,rhash);data=F.canonical(report);output.write_bytes(data)
+    bad=[(s,l,x['namespace'],x['coverage']) for s,ls in report['stats'].items() for l,xs in ls.items() for x in xs if x['coverage']!=['0','0','0']]
+    failed=[x['id'] for x in report['rows'] if not x['pass']]
+    print(json.dumps({'rows':len(report['rows']),'pass':len(report['rows'])-len(failed),'failed':failed,'sha256':F.sha(data),'coverage_fail':bad}))
+    return int(bool(failed or bad))
+
+if __name__=='__main__':
+    import sys
+    raise SystemExit(b2b_fragment_cli(sys.argv[1:]))
