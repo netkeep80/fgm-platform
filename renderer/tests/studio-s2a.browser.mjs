@@ -275,7 +275,9 @@ try{
   await page.waitForFunction(()=>document.querySelector("#op2-status").dataset.state==="OP2_READY");
   assert.equal(await view.inputValue(),"optical-r05");
   assert.match(await page.locator("#op2-status").textContent(),/полная RGB-ошибка/);
-  const exactR05=await page.locator("#preview").evaluate(c=>c.toDataURL());
+  await page.locator("#preview").evaluate(c=>{
+    window.__g1R05={w:c.width,h:c.height,rgba:c.getContext("2d").getImageData(0,0,c.width,c.height).data};
+  });
   await view.selectOption("optical-color");
   assert.equal(await page.locator("#op2-export").isEnabled(),true);
   assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
@@ -288,7 +290,16 @@ try{
   await page.mouse.wheel(0,-150);await page.waitForFunction(old=>document.querySelector("#preview").toDataURL()!==old,rotated);
   await view.selectOption("optical-origin");assert.notEqual(await preview.evaluate(c=>c.toDataURL()),rotated);
   await page.locator("#op2-r05").click();assert.equal(await view.inputValue(),"optical-r05");
-  assert.equal(await preview.evaluate(c=>c.toDataURL()),exactR05,"R05 return must reproduce the complete image");
+  const sourceReturn=await preview.evaluate(c=>{
+    const a=window.__g1R05,b=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+    let changed=0,first=null,last=null;
+    for(let i=0;i<b.length;i+=4)if([0,1,2,3].some(j=>a.rgba[i+j]!==b[i+j])){
+      const p=[(i/4)%c.width,Math.floor(i/4/c.width)];changed++;first??=p;last=p;
+    }
+    return {sameSize:a.w===c.width&&a.h===c.height,changed,first,last};
+  });
+  assert.deepEqual(sourceReturn,{sameSize:true,changed:0,first:null,last:null},"R05 return must reproduce every RGBA pixel");
+  console.log("STUDIO_G1_R05_EXACT_RGBA_PASS",JSON.stringify(sourceReturn));
   await view.selectOption("optical-error");assert.ok(await pixelsWithColor(green)>0);
   assert.equal(await page.locator("#op2-recipe-save").isEnabled(),true);
   await view.selectOption("optical-compare");assert.ok(await pixelsWithColor(green)>0);

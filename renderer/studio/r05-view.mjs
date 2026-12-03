@@ -476,7 +476,11 @@ const surfaceColors={HIDDEN:[75,88,108],UNRESOLVED:[212,156,79],OUTSIDE:[133,106
   TRANSPARENT:[91,124,145],MISS:[16,27,43],UNSUPPORTED_DOMAIN:[212,156,79]};
 const rgbStyle=rgb=>"rgb("+rgb.join(",")+")";
 export function paintSurfaceComparison(ctx,image,fit,comparison,errorMode=false){
+  // Reset the full drawing state before the fixed source-grid view.
+  // This is a new image of the same immutable comparison, not a rescaled orbit.
+  ctx.canvas.width=ctx.canvas.width;
   const {width:w,height:h}=ctx.canvas;
+  ctx.fillStyle="#101b2b";ctx.fillRect(0,0,w,h);
   const minX=Math.min(0,...comparison.rows.map(p=>p.x)),maxX=Math.max(32,...comparison.rows.map(p=>p.x+1));
   const minY=Math.min(-image.sprite.p_level,...comparison.rows.map(p=>p.y));
   const maxY=Math.max(40-image.sprite.p_level,...comparison.rows.map(p=>p.y+1));
