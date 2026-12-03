@@ -307,10 +307,10 @@ const exact=v=>[v,v], widen=(a,b=a)=>[
   b+(Math.abs(b)*2*Number.EPSILON+Number.MIN_VALUE)];
 const add=(a,b)=>widen(a[0]+b[0],a[1]+b[1]);
 const neg=a=>[-a[1],-a[0]], sub=(a,b)=>add(a,neg(b));
-function mul(a,b){const p=a.flatMap(x=>b.map(y=>x*y));return widen(Math.min(...p),Math.max(...p))}
+function mul(a,b){const x=a[0]*b[0],y=a[0]*b[1],z=a[1]*b[0],w=a[1]*b[1];return widen(Math.min(x,y,z,w),Math.max(x,y,z,w))}
 function div(a,b){return mul(a,widen(1/b[1],1/b[0]))}
-function sq(a){const x=a[0]**2,y=a[1]**2;return widen(a[0]<=0&&a[1]>=0?0:Math.min(x,y),Math.max(x,y))}
-const sum=a=>a.reduce(add,exact(0)), mid=a=>(a[0]+a[1])/2;
+function sq(a){const x=a[0]*a[0],y=a[1]*a[1];return widen(a[0]<=0&&a[1]>=0?0:Math.min(x,y),Math.max(x,y))}
+const sum=a=>a.reduce(add,exact(0));
 const UNKNOWN={status:"UNRESOLVED"}, MISS={status:"MISS"};
 const SOURCE_D=[-1,-1,-1], L=128;
 function sourceOrigin(u,v){
@@ -354,9 +354,9 @@ function intervalHit(s,o,d){
 }
 // In the admitted union of convex bodies, an external ray's first regular
 // boundary is the unique earliest entry. No array-order owner at a tie.
-function firstInterval(shapes,o,d){
+function firstInterval(shapes,o,d,indices=null){
   let hits=[];
-  for(let i=0;i<shapes.length;i++){
+  for(const i of indices??shapes.keys()){
     const h=intervalHit(shapes[i],o,d);
     if(h.status==="UNRESOLVED")return UNKNOWN;
     if(h.status==="HIT")hits.push({...h,owner:i});
@@ -366,11 +366,28 @@ function firstInterval(shapes,o,d){
   if(!hit)return UNKNOWN;
   return {...hit,p:o.map((x,i)=>add(x,mul(exact(d[i]),hit.t)))};
 }
+// Conservative ray-invariant projection bounds. For every point on a ray,
+// p_i*d_k-p_k*d_i is constant. Use the containing AABB, not a sampled mask.
+export function intervalTracer(shapes,d){
+  const k=[0,1,2].reduce((a,b)=>Math.abs(d[b])>Math.abs(d[a])?b:a,0);
+  const axes=[0,1,2].filter(i=>i!==k);
+  const ranges=shapes.map(s=>axes.map(i=>{
+    const half=j=>s.kind==="sphere"?s.radius:s.half[j];
+    const a=add(exact(s.center[i]),[-half(i),half(i)]),b=add(exact(s.center[k]),[-half(k),half(k)]);
+    return sub(mul(a,exact(d[k])),mul(b,exact(d[i])));
+  }));
+  return o=>{
+    const projected=axes.map(i=>sub(widen(o[i]*d[k]),widen(o[k]*d[i])));
+    const indices=[];
+    for(let i=0;i<ranges.length;i++)if(projected.every((p,j)=>p[0]<=ranges[i][j][1]&&p[1]>=ranges[i][j][0]))indices.push(i);
+    return indices.length?firstInterval(shapes,o.map(exact),d,indices):MISS;
+  };
+}
 export function observedRay(shapes,o,d){
   if(!Array.isArray(shapes)||shapes.length<1||shapes.length>4||
     o.length!==3||d.length!==3||![...o,...d].every(v=>Number.isFinite(v)&&Math.abs(v)<=512)||
-    d.every(v=>v===0)||shapes.some(s=>!["sphere","box"].includes(s.kind)||
-      !s.center?.every(v=>Number.isFinite(v)&&Math.abs(v)<=128)||
+    d.every(v=>v===0)||d.some(v=>v!==0&&Math.abs(v)<2**-100)||shapes.some(s=>!["sphere","box"].includes(s.kind)||
+      s.center?.length!==3||!s.center.every(v=>Number.isFinite(v)&&Math.abs(v)<=128)||
       (s.kind==="sphere"?!(s.radius>0&&s.radius<=64):
         !(s.half?.length===3&&s.half.every(v=>v>0&&v<=64)))))return {status:"UNSUPPORTED_DOMAIN"};
   return firstInterval(shapes,o.map(exact),d);
@@ -406,12 +423,13 @@ function sourceSample(image,shapes,x,y){
   const hit=firstInterval(shapes,sourceOrigin(x+.5,y+.5).map(exact),SOURCE_D);
   return hit.status==="HIT"?{...paletteAt(image,x,y),owner:hit.owner,hit}:hit;
 }
-function oldColor(fit,hit){
-  const shape=fit.shapes[hit.owner];
-  const n=shape.kind==="sphere"?hit.p.map((p,i)=>(mid(p)-shape.center[i])/shape.radius):
-    [0,1,2].map(i=>i===hit.axis?hit.sign:0);
-  const shade=.42+.58*Math.max(0,-.4*n[0]+.3*n[1]+.85*n[2]);
-  return fit.palette[shape.material].map(v=>Math.round(v*shade));
+function oldColor(fit,x,y){
+  const o=sourceOrigin(x+.5,y+.5),d=SOURCE_D.map(v=>v/Math.sqrt(3));
+  let nearest=null,material=null;
+  for(const shape of fit.shapes){const hit=opHit(shape,o,d);if(hit&&(!nearest||hit.t<nearest.t)){nearest=hit;material=shape.material}}
+  if(!nearest)return null;
+  const [nx,ny,nz]=nearest.normal,shade=.42+.58*Math.max(0,-.4*nx+.3*ny+.85*nz);
+  return fit.palette[material].map(v=>Math.round(v*shade));
 }
 export function surfaceComparison(image,fit){
   const map=new Map();
@@ -435,10 +453,9 @@ export function surfaceComparison(image,fit){
     else if((sample.status==="MISS")===p){counts.mismatch++;row.status="UNRESOLVED"}
     if(p&&sample.status==="OUTSIDE")counts.outside++;
     if(p&&sample.status==="TRANSPARENT")counts.transparent++;
-    row.color=null;row.old=null;let oe=1,ne=1;
+    row.color=null;row.old=p?oldColor(fit,x,y):null;let oe=1,ne=1;
+    if(o&&row.old&&orig.rgb)oe=row.old.reduce((n,v,i)=>n+Math.abs(v-orig.rgb[i]),0)/765;
     if(p&&sample.hit){
-      row.old=oldColor(fit,sample.hit);
-      if(o&&orig.rgb)oe=row.old.reduce((n,v,i)=>n+Math.abs(v-orig.rgb[i]),0)/765;
       if(o&&sample.status==="OBSERVED"&&orig.rgb){
         row.color=sample.rgb;counts.bound++;
         ne=row.color.reduce((n,v,i)=>n+Math.abs(v-orig.rgb[i]),0)/765;
@@ -467,7 +484,7 @@ export function paintSurfaceComparison(ctx,image,fit,comparison,errorMode=false)
   const baseY=Math.floor((h-28-(maxY-minY)*scale)/2)+28-minY*scale;
   const origins=[0,1,2].map(i=>i*panel+Math.floor((panel-(maxX-minX)*scale)/2)-minX*scale);
   const titles=["Оригинал R04","Геометрия 1.33",errorMode?"Карта ошибок":"Цвет оригинала"];
-  ctx.font="15px system-ui";ctx.textAlign="center";ctx.fillStyle="#bed0e0";
+  ctx.imageSmoothingEnabled=false;ctx.font="15px system-ui";ctx.textAlign="center";ctx.textBaseline="alphabetic";ctx.fillStyle="#bed0e0";
   titles.forEach((s,i)=>ctx.fillText(s,(i+.5)*panel,20));
   for(const row of comparison.rows){
     const {x,y}=row;
@@ -503,9 +520,10 @@ export function surfaceCamera(fit,yaw,pitch,zoom,w=280,h=210){
 }
 export function paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,provenance=false){
   const w=280,h=210,camera=surfaceCamera(fit,yaw,pitch,zoom,w,h);
+  const trace=intervalTracer(fit.shapes,camera(0,0).d);
   const at=(x,y)=>{
-    const {o,d}=camera(x,y);
-    return observedColor(image,fit.shapes,firstInterval(fit.shapes,o.map(exact),d));
+    const {o}=camera(x,y);
+    return observedColor(image,fit.shapes,trace(o));
   };
   const raster=document.createElement("canvas");raster.width=w;raster.height=h;
   const rc=raster.getContext("2d"),im=rc.createImageData(w,h);

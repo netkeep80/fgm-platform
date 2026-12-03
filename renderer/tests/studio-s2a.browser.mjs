@@ -288,7 +288,7 @@ try{
   await page.mouse.wheel(0,-150);await page.waitForFunction(old=>document.querySelector("#preview").toDataURL()!==old,rotated);
   await view.selectOption("optical-origin");assert.notEqual(await preview.evaluate(c=>c.toDataURL()),rotated);
   await page.locator("#op2-r05").click();assert.equal(await view.inputValue(),"optical-r05");
-  assert.equal(await preview.evaluate(c=>c.toDataURL()),exactR05);
+  assert.equal(await preview.evaluate(c=>c.toDataURL()),exactR05,"R05 return must reproduce the complete image");
   await view.selectOption("optical-error");assert.ok(await pixelsWithColor(green)>0);
   assert.equal(await page.locator("#op2-recipe-save").isEnabled(),true);
   await view.selectOption("optical-compare");assert.ok(await pixelsWithColor(green)>0);

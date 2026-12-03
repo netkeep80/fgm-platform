@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -179,4 +179,20 @@ test("G1 fixed projected color and occlusion during orthographic orbit",()=>{
     }
   }
   assert.ok(colored>100&&hidden>100);
+});
+
+test("G1 conservative projection rejection preserves full tracing",()=>{
+  const fit={shapes:[{kind:"box",center:[8,8,7],half:[1,1,6]},
+    {kind:"sphere",center:[7,9,13],radius:5},{kind:"sphere",center:[10,7,14],radius:4}]};
+  for(const angle of [0,-15,15,-45,45,90,180])for(const zoom of [1,2,4]){
+    const ray=surfaceCamera(fit,Math.PI/4+angle*Math.PI/180,Math.asin(1/Math.sqrt(3)),zoom,40,30);
+    const trace=intervalTracer(fit.shapes,ray(0,0).d);
+    for(let y=0;y<30;y++)for(let x=0;x<40;x++){
+      const {o,d}=ray(x,y),expected=observedRay(fit.shapes,o,d),actual=trace(o);
+      // A conservative cull may prove a miss in a primitive that the interval
+      // narrow phase could not resolve. It must not change any definite event.
+      if(expected.status!=="UNRESOLVED")assert.deepEqual(actual,expected);
+    }
+  }
+  assert.equal(observedRay(fit.shapes,[0,0,0],[1,1e-200,1]).status,"UNSUPPORTED_DOMAIN");
 });
