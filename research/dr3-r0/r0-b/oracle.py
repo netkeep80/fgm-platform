@@ -734,8 +734,9 @@ def b2b_fragment_cli(argv):
 # planar fragment path; single contribution / one placed instance only.
 def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
     """B2c.1 bounded exact univariate root kernel; no field or renderer."""
-    from fractions import Fraction as Q
-    from math import gcd,lcm,isqrt
+    from fractions import Fraction
+    from math import gcd,isqrt
+    import operator,re
     from functools import cmp_to_key
     from dataclasses import dataclass
     import sys
@@ -744,13 +745,129 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
         def __init__(self,witness):
             super().__init__('UNSUPPORTED_CERTIFICATE_BUDGET');self.witness=witness
 
+    def integer_limit(n,d=1,operation='integer'):
+        nb=n.bit_length();db=d.bit_length()
+        if max(nb,db)>16384:
+            raise Budget(dict(limit='integer_bits',maximum=16384,numerator_bits=nb,denominator_bits=db,
+                              numerator_hex=hex(n),denominator_hex=hex(d),operation=operation))
+
+    class Z(int):
+        """Guard each exact integer result before it can feed another operation."""
+        def __new__(cls,v=0,operation='integer'):
+            v=int(v);integer_limit(v,operation=operation);return int.__new__(cls,v)
+        def binary(a,b,op,reverse=False):
+            if not isinstance(b,int):return NotImplemented
+            integer_limit(b,operation='integer_operand')
+            x,y=int(a),int(b)
+            if reverse:x,y=y,x
+            return Z(op(x,y),op.__name__)
+        def __add__(a,b):return a.binary(b,operator.add)
+        def __radd__(a,b):return a.binary(b,operator.add,True)
+        def __sub__(a,b):return a.binary(b,operator.sub)
+        def __rsub__(a,b):return a.binary(b,operator.sub,True)
+        def __mul__(a,b):return a.binary(b,operator.mul)
+        def __rmul__(a,b):return a.binary(b,operator.mul,True)
+        def __floordiv__(a,b):return a.binary(b,operator.floordiv)
+        def __rfloordiv__(a,b):return a.binary(b,operator.floordiv,True)
+        def __neg__(a):return Z(-int(a),'neg')
+        def __abs__(a):return Z(abs(int(a)),'abs')
+        def __pow__(a,b,mod=None):
+            if not isinstance(b,int):return NotImplemented
+            if mod is not None:
+                # Modular hash arithmetic; bounded residue, not a certificate value.
+                return Z(pow(int(a),int(b),int(mod)),'modular_pow')
+            if b<0:raise ValueError('NEGATIVE_INTEGER_POWER')
+            out=Z(1);v=a
+            while b:
+                if b&1:out=out*v
+                b>>=1
+                if b:v=v*v
+            return out
+
+    def parse_integer(s):
+        s=s.replace('_','');negative=s.startswith('-');s=s.lstrip('+-');v=Z(0)
+        for i in range(0,len(s),9):
+            part=s[i:i+9];v=v*10**len(part)+int(part)
+        return -v if negative else v
+
+    rational_pattern=re.compile(r'\s*(?P<sign>[-+]?)(?=\d|\.\d)(?P<num>\d*|\d+(?:_\d+)*)(?:(?:\s*/\s*(?P<denom>\d+(?:_\d+)*))?|(?:\.(?P<decimal>\d*|\d+(?:_\d+)*))?(?:[eE](?P<exp>[-+]?\d+(?:_\d+)*))?)\s*')
+    # The largest admitted integer needs 4933 decimal digits. Do not silently
+    # turn a valid certificate into an interpreter's decimal conversion error.
+    if sys.get_int_max_str_digits() and sys.get_int_max_str_digits()<5000:
+        sys.set_int_max_str_digits(5000)
+
+    class Q(Fraction):
+        """Bounded rational kernel; explicit cancellation, no unchecked Fraction operators."""
+        def __new__(cls,n=0,d=None):
+            if d is None:
+                if isinstance(n,cls):return n
+                if isinstance(n,str):
+                    m=rational_pattern.fullmatch(n)
+                    if m is None:raise ValueError('INVALID_RATIONAL')
+                    n=parse_integer(m['num'] or '0');d=Z(1)
+                    if m['denom']:d=parse_integer(m['denom'])
+                    else:
+                        if m['decimal']:
+                            digits=m['decimal'].replace('_','');scale=Z(10)**len(digits)
+                            n=n*scale+parse_integer(digits);d=d*scale
+                        if m['exp']:
+                            e=parse_integer(m['exp'])
+                            if e>=0:n=n*Z(10)**e
+                            else:d=d*Z(10)**(-e)
+                    if m['sign']=='-':n=-n
+                elif isinstance(n,(int,Fraction)):n,d=n.numerator,n.denominator
+                elif isinstance(n,float):n,d=n.as_integer_ratio()
+                else:raise TypeError('INVALID_RATIONAL')
+            elif not isinstance(n,int) or not isinstance(d,int):raise TypeError('INVALID_RATIONAL_PAIR')
+            n,d=Z(n),Z(d)
+            if not d:raise ZeroDivisionError('INVALID_RATIONAL_DENOMINATOR')
+            g=gcd(n,d);g=-g if d<0 else g
+            # Fraction constructor only performs gcd and division of these bounded ints.
+            q=super().__new__(cls,int(n//g),int(d//g))
+            q._numerator=Z(q._numerator);q._denominator=Z(q._denominator);return q
+        def pair(a,b):
+            if not isinstance(b,(int,Fraction)):return NotImplemented
+            return Q(b)
+        def add(a,b,sign=1):
+            b=a.pair(b)
+            if b is NotImplemented:return NotImplemented
+            g=gcd(a.denominator,b.denominator)
+            u,v=a.denominator//g,b.denominator//g
+            t=a.numerator*v+sign*b.numerator*u;g2=gcd(t,g)
+            return Q(t//g2,u*(b.denominator//g2))
+        def __add__(a,b):return a.add(b)
+        def __radd__(a,b):return a.add(b)
+        def __sub__(a,b):return a.add(b,-1)
+        def __rsub__(a,b):
+            b=a.pair(b);return NotImplemented if b is NotImplemented else b.add(a,-1)
+        def __mul__(a,b):
+            b=a.pair(b)
+            if b is NotImplemented:return NotImplemented
+            g1=gcd(a.numerator,b.denominator);g2=gcd(b.numerator,a.denominator)
+            return Q((a.numerator//g1)*(b.numerator//g2),(a.denominator//g2)*(b.denominator//g1))
+        def __rmul__(a,b):return a*b
+        def __truediv__(a,b):
+            b=a.pair(b)
+            if b is NotImplemented:return NotImplemented
+            return a*Q(b.denominator,b.numerator)
+        def __rtruediv__(a,b):
+            b=a.pair(b);return NotImplemented if b is NotImplemented else b/a
+        def __pow__(a,b):
+            if not isinstance(b,int):return NotImplemented
+            return Q(a.numerator**b,a.denominator**b) if b>=0 else Q(a.denominator**(-b),a.numerator**(-b))
+        def __neg__(a):return Q(-a.numerator,a.denominator)
+        def __pos__(a):return a
+        def __abs__(a):return Q(abs(a.numerator),a.denominator)
+        def _richcmp(a,b,op):
+            b=a.pair(b)
+            if b is NotImplemented:return NotImplemented
+            # Cancel common denominator factor before exact cross-products.
+            g=gcd(a.denominator,b.denominator)
+            return op(a.numerator*(b.denominator//g),b.numerator*(a.denominator//g))
+
     def checked(*xs):
         for x in xs:
-            x=Q(x);n=x.numerator.bit_length();d=x.denominator.bit_length()
-            if max(n,d)>16384:
-                raise Budget(dict(limit='integer_bits',maximum=16384,numerator_bits=n,denominator_bits=d,
-                                  numerator_hex=hex(x.numerator),denominator_hex=hex(x.denominator),
-                                  operation=sys._getframe(1).f_code.co_name))
+            x=Q(x);integer_limit(x.numerator,x.denominator,'rational_checkpoint')
 
     def refinement_budget(operation,steps):
         raise Budget(dict(limit='bisection_steps',maximum=4096,steps=steps,operation=operation))
@@ -764,8 +881,9 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
 
     def primitive(a,b,c):
         checked(a,b,c)
-        a,b,c=map(Q,(a,b,c)); m=lcm(a.denominator,b.denominator,c.denominator)
-        p=[int(x*m) for x in (a,b,c)];checked(*p)
+        a,b,c=map(Q,(a,b,c));m=Z(1)
+        for x in (a,b,c):m=(m//gcd(m,x.denominator))*x.denominator
+        p=[Z(int(x*m)) for x in (a,b,c)];checked(*p)
         g=gcd(*p)
         if not g:return (0,0,0)
         p=[x//g for x in p]
@@ -777,6 +895,9 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
         q: Q|None=None
         p: tuple|None=None
         ordinal: int=0
+        def __post_init__(self):
+            if self.q is not None:object.__setattr__(self,'q',Q(self.q))
+            if self.p is not None:object.__setattr__(self,'p',tuple(map(Z,self.p)))
         def key(self):
             return ['Q',str(self.q)] if self.q is not None else ['A',*self.p,self.ordinal]
         def bracket(self):
@@ -802,7 +923,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
             return None if not b and not c else [] if not b else [Root(q=Q(-c,b))]
         d=b*b-4*a*c;checked(d)
         if d<0:return []
-        s=isqrt(d)
+        s=Z(isqrt(d))
         if s*s==d:return [Root(q=x) for x in sorted({Q(-b-s,2*a),Q(-b+s,2*a)})]
         return [Root(p=(a,b,c),ordinal=i) for i in (0,1)]
 
@@ -1102,6 +1223,7 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
     def multi_cli(m,pkgs):
         require(m['schema']=='r0b-f06-multi/1','MANIFEST_SCHEMA');scenes={}
         for k,scene in m['scenes'].items():
+            active_query.update(row=None,scene=k,stage='multi_compile')
             mode,ins=admit_scene(scene)
             # Canonical ordering for placement-list permutation of the same snapshot.
             snapshot={'sceneSha256':sha(canon(dict(scene,instances=sorted(ins,key=lambda i:i['id'])))),
@@ -1225,12 +1347,14 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
     def canon(x):return json.dumps(x,sort_keys=True,separators=(',',':')).encode()
     require(len(argv)==3,'usage: oracle.py algebraic <inputs> <manifest-sha> <output>')
     root=pathlib.Path(argv[0]);out=pathlib.Path(argv[2]);require(not out.exists(),'OUTPUT_EXISTS')
-    raw=(root/'manifest.json').read_bytes();require(sha(raw)==argv[1],'MANIFEST_IDENTITY');m=json.loads(raw)
+    raw=(root/'manifest.json').read_bytes();require(sha(raw)==argv[1],'MANIFEST_IDENTITY')
+    active_query.update(stage='manifest_decode');m=budget_guard(lambda:json.loads(raw,parse_int=lambda v:int(parse_integer(v))))
     require(m.get('schema')==('r0b-f06-multi/1' if multi else 'r0b-f06-algebraic/1'),'MANIFEST_SCHEMA');rows=m['rows'];ids=[r['id'] for r in rows]
     require(bool(ids) and all(isinstance(k,str) and k for k in ids) and len(set(ids))==len(ids),'REPLAY_CARDINALITY')
     pkgs={}
     for k,v in m['packages'].items():
-        name=v['file'];require(pathlib.Path(name).name==name,'PACKAGE_PATH');b=(root/name).read_bytes();require(sha(b)==v['raw_sha256'],'PACKAGE_IDENTITY');pkgs[k]=json.loads(b)
+        name=v['file'];require(pathlib.Path(name).name==name,'PACKAGE_PATH');b=(root/name).read_bytes();require(sha(b)==v['raw_sha256'],'PACKAGE_IDENTITY')
+        active_query.update(stage='package_decode',scene=k);pkgs[k]=budget_guard(lambda:json.loads(b,parse_int=lambda v:int(parse_integer(v))))
     if fragment:
         results=budget_guard(lambda:fragment_cli(m,pkgs));require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
         b=canon({'schema':'r0b-f06-fragment-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b);print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
@@ -1239,7 +1363,8 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
         b=canon({'schema':'r0b-f06-multi-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b);print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
     scenes={}
     for k,s in m['scenes'].items():
-        shape,occ=shape_from_bytes(pkgs[s['instances'][0]['package']],s);scenes[k]=(shape,occ)
+        active_query.update(row=None,scene=k,stage='single_compile')
+        shape,occ=budget_guard(lambda:shape_from_bytes(pkgs[s['instances'][0]['package']],s));scenes[k]=(shape,occ)
     results=[]
     for row in rows:
         active_query.update(row=row['id'],scene=row['scene'],stage='c2' if c2 else 'single')
