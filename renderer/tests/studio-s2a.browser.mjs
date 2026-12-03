@@ -392,6 +392,9 @@ try{
   try{
     await writeStudioUfoCatalogFixture(g1Dir);
     await writeFile(join(g1Dir,"MAPS/CULTA00.MAP"),Buffer.from([2,1,1,0,0,0,2,0,0,0,2]));
+    // Use the matching MCD (frame slot 0 -> frame 0), not the catalogue
+    // fixture's frame 1 with a single-frame replacement TAB.
+    await writeFile(join(g1Dir,"TERRAIN/CULTIVAT.MCD"),treeFiles.terrain);
     await writeFile(join(g1Dir,"TERRAIN/CULTIVAT.PCK"),treeFiles.pck);
     await writeFile(join(g1Dir,"TERRAIN/CULTIVAT.TAB"),treeFiles.tab);
     const pal=Buffer.alloc(3864);
@@ -405,7 +408,8 @@ try{
     await g1Page.waitForFunction(()=>document.querySelectorAll('#source-grid button[data-part="object"]').length===2);
     const runG1=async()=>{
       await g1Page.locator("#run").click();
-      await g1Wait(g1Page,"FORM_UNSELECTED");
+      await g1Page.waitForFunction(()=>document.querySelector("#op2-status").dataset.state==="FORM_UNSELECTED"||document.querySelector("#status").dataset.state==="ERROR",null,{timeout:60000});
+      assert.equal(await g1Page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED",await g1Page.locator("#status").textContent());
       await g1Page.waitForFunction(()=>document.querySelector("#status").dataset.state==="COMPLETED",null,{timeout:60000});
       assert.equal(await g1Page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED");
       await g1Page.locator("#op2-fit").click();await g1Wait(g1Page,"OP2_READY");
