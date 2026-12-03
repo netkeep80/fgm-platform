@@ -270,9 +270,18 @@ try{
   await page.locator("#part").selectOption("object");
   await page.locator("#run").click();await waitState("COMPLETED");
   const op2Baseline=await page.locator("#metrics").textContent();
+  assert.equal(await page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED");
   await page.locator("#op2-fit").click();
   await page.waitForFunction(()=>document.querySelector("#op2-status").dataset.state==="OP2_READY");
-  assert.equal(await view.inputValue(),"optical");
+  assert.equal(await view.inputValue(),"optical-r05");
+  assert.match(await page.locator("#op2-status").textContent(),/полная RGB-ошибка/);
+  assert.equal(await page.locator("#op2-labels").isVisible(),true);
+  assert.equal(await page.locator("#op2-label-result").textContent(),"Цвет оригинала");
+  await page.locator("#preview").evaluate(c=>{
+    window.__g1R05={w:c.width,h:c.height,rgba:c.getContext("2d").getImageData(0,0,c.width,c.height).data};
+  });
+  await view.selectOption("optical-color");
+  assert.equal(await page.locator("#op2-labels").isVisible(),false);
   assert.equal(await page.locator("#op2-export").isEnabled(),true);
   assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
   assert.equal(await page.locator("#downloads button").count(),4);
@@ -282,14 +291,156 @@ try{
   await page.mouse.move(rect.x+rect.width*.6+60,rect.y+rect.height*.5+25);await page.mouse.up();
   const rotated=await preview.evaluate(c=>c.toDataURL());assert.notEqual(rotated,beforeOptical);
   await page.mouse.wheel(0,-150);await page.waitForFunction(old=>document.querySelector("#preview").toDataURL()!==old,rotated);
+  await view.selectOption("optical-origin");assert.notEqual(await preview.evaluate(c=>c.toDataURL()),rotated);
+  await page.locator("#op2-r05").click();assert.equal(await view.inputValue(),"optical-r05");
+  const sourceReturn=await preview.evaluate(c=>{
+    const a=window.__g1R05,b=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+    let changed=0,first=null,last=null;
+    for(let i=0;i<b.length;i+=4)if([0,1,2,3].some(j=>a.rgba[i+j]!==b[i+j])){
+      const p=[(i/4)%c.width,Math.floor(i/4/c.width)];changed++;first??=p;last=p;
+    }
+    return {sameSize:a.w===c.width&&a.h===c.height,changed,first,last};
+  });
+  assert.deepEqual(sourceReturn,{sameSize:true,changed:0,first:null,last:null},"R05 return must reproduce every RGBA pixel");
+  console.log("STUDIO_G1_R05_EXACT_RGBA_PASS",JSON.stringify(sourceReturn));
+  await view.selectOption("optical-error");assert.ok(await pixelsWithColor(green)>0);
+  assert.equal(await page.locator("#op2-label-result").textContent(),"Карта ошибок");
+  assert.equal(await page.locator("#op2-recipe-save").isEnabled(),true);
+  const g1Save=async(p,selector="#op2-recipe-save")=>{
+    const event=p.waitForEvent("download");
+    await p.locator(selector).click();
+    return readFile(await (await event).path());
+  };
+  const g1Load=(p,bytes,name="recipe.json")=>p.locator("#op2-recipe-load").setInputFiles({name,mimeType:"application/json",buffer:bytes});
+  const g1Wait=(p,state)=>p.waitForFunction(s=>document.querySelector("#op2-status").dataset.state===s,state);
+  const recipeBytes=await g1Save(page),recipe=JSON.parse(recipeBytes);
+  const proofBytes=await g1Save(page,'#downloads button:text-is("viewer-proof.json")'),g1Proof=JSON.parse(proofBytes);
+  assert.equal(recipe.reportSha256,g1Proof.report_sha256);
+  assert.equal(recipe.observationSha256,g1Proof.r05_visual_sha256);
+  assert.equal(recipe.loftSha256,g1Proof.model_sha256);
+  assert.equal(recipe.binding.scope,"MANUAL_CELL");
+  assert.equal(recipe.binding.sourcePartRef,null);
+  assert.equal(recipe.modelSha256,createHash("sha256").update(await g1Save(page,"#op2-export")).digest("hex"));
+  await page.locator("#run").click();
+  await g1Wait(page,"FORM_UNSELECTED");await waitState("COMPLETED");
+  assert.equal(await page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED");
+  await g1Load(page,recipeBytes);await g1Wait(page,"OP2_READY");
+  assert.deepEqual(await g1Save(page),recipeBytes,"rebuild same native source and local recipe");
+  const wrongRecipe=Buffer.from(JSON.stringify({...recipe,reportSha256:"0".repeat(64)}));
+  await g1Load(page,wrongRecipe);await g1Wait(page,"OP2_ERROR");
+  assert.match(await page.locator("#op2-status").textContent(),/E_OP2_RECIPE_SOURCE/);
+  assert.equal(await page.locator("#op2-export").isDisabled(),true);
+  assert.equal(await page.locator("#op2-recipe-save").isDisabled(),true);
+  await g1Load(page,recipeBytes);await g1Wait(page,"OP2_READY");
+  // The selected object has identical geometry and observation even when
+  // a different MAP part changes. The native report must still bind the recipe.
+  const changedMap=Buffer.from(treeFiles.map);changedMap[4]=0;
+  const g1Files=async(files)=>{
+    await page.locator("#local-files").setInputFiles(Object.entries(files).map(([name,buffer])=>
+      ({name,mimeType:"application/octet-stream",buffer})));
+    for(const id of ["map","loft","pck","tab","palette"])await page.locator("#"+id).selectOption(id);
+    await page.locator("#dataset-lines").fill("BLANKS=blanks\nTERRAIN=terrain");
+    await page.locator("#sprite-dataset").fill("TERRAIN");
+    await page.locator("#part").selectOption("object");
+    await page.locator("#run").click();await g1Wait(page,"FORM_UNSELECTED");await waitState("COMPLETED");
+  };
+  await g1Files({...treeFiles,map:changedMap});
+  await page.locator("#op2-fit").click();await g1Wait(page,"OP2_READY");
+  const changedRecipe=JSON.parse(await g1Save(page));
+  assert.equal(changedRecipe.modelSha256,recipe.modelSha256);
+  assert.equal(changedRecipe.observationSha256,recipe.observationSha256);
+  assert.notEqual(changedRecipe.reportSha256,recipe.reportSha256);
+  await g1Load(page,recipeBytes);await g1Wait(page,"OP2_ERROR");
+  assert.equal(await page.locator("#op2-recipe-save").isDisabled(),true);
+  await g1Files(treeFiles);
+  await g1Load(page,recipeBytes);await g1Wait(page,"OP2_READY");
+  // Force a real File.text() await; source invalidation must win.
+  await page.evaluate(()=>{
+    const text=File.prototype.text;
+    File.prototype.text=function(){
+      if(this.name!=="g1-delayed.json")return text.call(this);
+      return new Promise(resolve=>{window.__g1Release=async()=>{File.prototype.text=text;resolve(await text.call(this))}});
+    };
+  });
+  await g1Load(page,recipeBytes,"g1-delayed.json");
+  await page.waitForFunction(()=>typeof window.__g1Release==="function");
+  await page.locator("#sprite-dataset").fill("UNKNOWN");
+  await page.evaluate(()=>window.__g1Release());
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await page.locator("#op2-status").getAttribute("data-state"),"NO_SOURCE");
+  assert.equal(await page.locator("#op2-export").isDisabled(),true);
+  assert.equal(await page.locator("#op2-recipe-save").isDisabled(),true);
+  await g1Files(treeFiles);
+  await g1Load(page,recipeBytes);await g1Wait(page,"OP2_READY");
+  console.log("STUDIO_G1_RECIPE_SOURCE_AND_STALE_PASS");
+  // Preserve historical OP2 controls, but run-id metrics may now differ
+  // after rebuilding the same source. The current R06 metrics must stay fixed.
+  const g1RebuiltMetrics=await page.locator("#metrics").textContent();
   await view.selectOption("optical-compare");assert.ok(await pixelsWithColor(green)>0);
-  await view.selectOption("original");assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
+  await view.selectOption("original");assert.equal(await page.locator("#metrics").textContent(),g1RebuiltMetrics);
   await page.locator("#sprite-dataset").fill("UNKNOWN");
   assert.equal(await page.locator("#op2-export").isDisabled(),true);
+  assert.equal(await page.locator("#op2-recipe-save").isDisabled(),true);
   assert.equal(await page.locator('#view-mode option[value="optical"]').isDisabled(),true);
   // Restore the pre-OP2 test presentation state for the next historical case.
   await view.selectOption("overlay");
   console.log("STUDIO_OP2_OPTICAL_TREE_PASS");
+  // A separate real local-directory fixture: one MCD type in two R02 placements.
+  // Never confuse the representative type selection with an occurrence.
+  const g1Dir=await mkdtemp(join(tmpdir(),"studio-g1-occurrences-"));
+  const g1Page=await network.context.newPage();
+  try{
+    await writeStudioUfoCatalogFixture(g1Dir);
+    await writeFile(join(g1Dir,"MAPS/CULTA00.MAP"),Buffer.from([2,1,1,0,0,0,2,0,0,0,2]));
+    // Use the matching MCD (frame slot 0 -> frame 0), not the catalogue
+    // fixture's frame 1 with a single-frame replacement TAB.
+    await writeFile(join(g1Dir,"TERRAIN/CULTIVAT.MCD"),treeFiles.terrain);
+    await writeFile(join(g1Dir,"TERRAIN/CULTIVAT.PCK"),treeFiles.pck);
+    await writeFile(join(g1Dir,"TERRAIN/CULTIVAT.TAB"),treeFiles.tab);
+    const pal=Buffer.alloc(3864);
+    pal.set(treeFiles.palette,4*774);
+    await writeFile(join(g1Dir,"GEODATA/PALETTES.DAT"),pal);
+    await g1Page.goto(url);
+    await g1Page.locator("#directory").setInputFiles(g1Dir);
+    await g1Page.locator("#catalog-map option[value=CULTA00]").waitFor({state:"attached"});
+    await g1Page.locator("#catalog-map").selectOption("CULTA00");
+    const objs=g1Page.locator('#source-grid button[data-part="object"]');
+    await g1Page.waitForFunction(()=>document.querySelectorAll('#source-grid button[data-part="object"]').length===2);
+    const runG1=async()=>{
+      await g1Page.locator("#run").click();
+      await g1Page.waitForFunction(()=>document.querySelector("#op2-status").dataset.state==="FORM_UNSELECTED"||document.querySelector("#status").dataset.state==="ERROR",null,{timeout:60000});
+      assert.equal(await g1Page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED",await g1Page.locator("#status").textContent());
+      await g1Page.waitForFunction(()=>document.querySelector("#status").dataset.state==="COMPLETED",null,{timeout:60000});
+      assert.equal(await g1Page.locator("#op2-status").getAttribute("data-state"),"FORM_UNSELECTED");
+      await g1Page.locator("#op2-fit").click();await g1Wait(g1Page,"OP2_READY");
+      return g1Save(g1Page);
+    };
+    await g1Page.locator("#catalog-element").click();
+    await g1Page.locator('#catalog-element-options [role="option"]').first().click();
+    const typeBytes=await runG1(),type=JSON.parse(typeBytes);
+    assert.equal(type.binding.scope,"TYPE_REPRESENTATIVE");assert.equal(type.binding.sourcePartRef,null);
+    await objs.first().click();
+    const occBytes=await runG1(),occ=JSON.parse(occBytes);
+    assert.equal(occ.binding.scope,"R02_OCCURRENCE");
+    assert.equal(occ.binding.sourcePartRef,await objs.first().getAttribute("data-source-part-ref"));
+    assert.deepEqual(occ.binding.source,type.binding.source);
+    assert.equal(occ.observationSha256,type.observationSha256);
+    assert.equal(occ.reportSha256,type.reportSha256);
+    await g1Load(g1Page,typeBytes);await g1Wait(g1Page,"OP2_ERROR");
+    await g1Load(g1Page,occBytes);await g1Wait(g1Page,"OP2_READY");
+    await objs.last().click();
+    assert.equal(await g1Page.locator("#op2-recipe-save").isDisabled(),true);
+    const secondBytes=await runG1(),second=JSON.parse(secondBytes);
+    assert.equal(second.binding.sourcePartRef,await objs.last().getAttribute("data-source-part-ref"));
+    assert.notEqual(second.binding.sourcePartRef,occ.binding.sourcePartRef);
+    assert.deepEqual(second.binding.source,occ.binding.source);
+    assert.equal(second.loftSha256,occ.loftSha256);
+    await g1Load(g1Page,occBytes);await g1Wait(g1Page,"OP2_ERROR");
+    assert.equal(await g1Page.locator("#op2-export").isDisabled(),true);
+    await g1Load(g1Page,secondBytes);await g1Wait(g1Page,"OP2_READY");
+    assert.deepEqual(await g1Save(g1Page),secondBytes);
+    console.log("STUDIO_G1_R02_OCCURRENCE_RECIPE_PASS");
+  }finally{await g1Page.close();await rm(g1Dir,{recursive:true,force:true})}
   // Negative source identity: valid bytes are not enough when the binding is wrong.
   await page.locator("#sprite-dataset").fill("UNKNOWN");
   await page.locator("#run").click();
