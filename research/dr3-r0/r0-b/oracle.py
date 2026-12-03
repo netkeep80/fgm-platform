@@ -1145,12 +1145,20 @@ def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
                 x,y=sorted((a+b*n,a+b*f))
                 for j in range(floor(x)+1,floor(y)+1):
                     t=(j-a)/b
-                    if n<t<f:cuts.add(t)
+                    if n<t<f:
+                        cuts.add(t)
+                        # Each distinct open interval has a distinct grid address:
+                        # an affine ray is monotone in each nonconstant coordinate.
+                        # Thus more than 8193 cuts implies more than 8192 cells.
+                        require(len(cuts)<=8193,'FRAGMENT_RAY_CELL_LIMIT')
             cuts=sorted(cuts)
             def cell(t):return tuple(floor(a+b*t) for a,b in zip(o,d))
-            addresses={cell(t) for t in cuts}|{cell((a+b)/2) for a,b in zip(cuts,cuts[1:])}
-            # Include point-only owning cells on crossings of oppositely oriented axes.
-            require(len(addresses)<=8192,'FRAGMENT_RAY_CELL_LIMIT')
+            # Preserve endpoint-only owning cells (opposite axis directions).
+            addresses=set()
+            for t in cuts:
+                addresses.add(cell(t));require(len(addresses)<=8192,'FRAGMENT_RAY_CELL_LIMIT')
+            for a,b in zip(cuts,cuts[1:]):
+                addresses.add(cell((a+b)/2));require(len(addresses)<=8192,'FRAGMENT_RAY_CELL_LIMIT')
             for addr in sorted(addresses):
                 lo,hi=n,f
                 for a,b,j in zip(o,d,addr):
