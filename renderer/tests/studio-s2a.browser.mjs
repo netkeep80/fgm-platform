@@ -1420,6 +1420,46 @@ try{
       assert.equal(await page.locator("#mapblock-show-visual").isEnabled(),true);
       console.log("STUDIO_VL1_ACTUAL_WASM_SOURCE_PIXELS_PICK_FLOOR_STALE_PASS");
 
+      // VL2.2: actual local source reconstruction, not analytic fixture geometry.
+      const vl2Button=page.locator("#mapblock-reconstruct"),vl2Status=page.locator("#mapblock-reconstructed-status");
+      const vl2Canvas=page.locator("#mapblock-reconstructed");
+      const beforeVL2=await page.evaluate(()=>window.__studioVL1Calls.length);
+      await vl2Button.click();
+      await page.waitForFunction(()=>/^(VL2_READY|VL2_ERROR)/.test(document.querySelector("#mapblock-reconstructed-status").textContent),null,{timeout:60000});
+      assert.match(await vl2Status.textContent(),/^VL2_READY · 8 частей/);
+      assert.equal(await vl2Canvas.isVisible(),true);
+      const callsVL2=await page.evaluate(n=>window.__studioVL1Calls.slice(n),beforeVL2);
+      assert.equal(callsVL2.filter(a=>a==="start").length,8);
+      assert.equal(callsVL2.filter(a=>a==="finalize").length,8);
+      const imageVL2=()=>vl2Canvas.evaluate(async c=>{
+        const rgba=c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+        const hash=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",rgba))).map(x=>x.toString(16).padStart(2,"0")).join("");
+        let visible=0;for(let i=0;i<rgba.length;i+=4)if(rgba[i]!==16||rgba[i+1]!==27||rgba[i+2]!==43)visible++;
+        return {hash,visible,frame:Number(c.dataset.frame)};
+      });
+      const firstVL2=await imageVL2();assert.ok(firstVL2.visible>50);
+      await vl2Canvas.scrollIntoViewIfNeeded();
+      const boundsVL2=await vl2Canvas.boundingBox();
+      await page.mouse.move(boundsVL2.x+boundsVL2.width/2,boundsVL2.y+boundsVL2.height/2);
+      await page.mouse.down();await page.mouse.move(boundsVL2.x+boundsVL2.width/2+45,boundsVL2.y+boundsVL2.height/2+20,{steps:4});await page.mouse.up();
+      await page.waitForFunction(n=>Number(document.querySelector("#mapblock-reconstructed").dataset.frame)>n,firstVL2.frame,{timeout:60000});
+      const orbitVL2=await imageVL2();assert.notEqual(orbitVL2.hash,firstVL2.hash);
+      await page.locator("#mapblock-reconstructed-plus").click();
+      await page.waitForFunction(n=>Number(document.querySelector("#mapblock-reconstructed").dataset.frame)>n,orbitVL2.frame,{timeout:60000});
+      const zoomVL2=await imageVL2();assert.notEqual(zoomVL2.hash,orbitVL2.hash);
+      const optionsVL2=page.locator("#mapblock-reconstructed-part option:not([disabled])");
+      assert.ok(await optionsVL2.count()>1);
+      const valueVL2=await optionsVL2.nth(1).getAttribute("value");
+      assert.ok(valueVL2.startsWith("sp-"));
+      await page.locator("#mapblock-reconstructed-part").selectOption(valueVL2);
+      await page.waitForFunction(n=>Number(document.querySelector("#mapblock-reconstructed").dataset.frame)>n,zoomVL2.frame,{timeout:60000});
+      await blockFloor.selectOption("1");
+      assert.equal(await vl2Canvas.isVisible(),false);
+      await page.waitForFunction(()=>document.querySelector("#mapblock-status").textContent.startsWith("SOURCE_LAYOUT_2D")&&
+        document.querySelector("#mapblock-status").textContent.includes("Z=1"),null,{timeout:60000});
+      console.log("STUDIO_VL2_ACTUAL_R06_CLUSTER_ORBIT_ZOOM_PASS",JSON.stringify({firstVL2,orbitVL2,zoomVL2}));
+
+
       await library.selectOption("CULTA12");
       await page.waitForFunction(()=>document.querySelector("#mapblock-status")
         .textContent.includes("UNSUPPORTED_U3_SCOPE"),null,{timeout:60000});

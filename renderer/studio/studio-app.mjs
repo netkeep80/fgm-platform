@@ -1159,8 +1159,226 @@ vl1Canvas.addEventListener("pointercancel",()=>{vl1Drag=null});
 const u3Name=part=>({floor:"Пол",west_wall:"Западная стена",
                        north_wall:"Северная стена",object:"Объект"})[part];
 function u3Status(value){$("mapblock-status").textContent=value}
+
+// VL2.2: bounded source-linked R06 cluster. One session, distinct source occurrences.
+let vl2Epoch=0,vl2Worker=null,vl2Abort=null,vl2Scene=null,vl2Drag=null;
+let vl2Canvas=$("mapblock-reconstructed");
+const vl2Status=$("mapblock-reconstructed-status"),vl2Pick=$("mapblock-reconstructed-part");
+function vl2Retire() {
+  ++vl2Epoch;vl2Abort?.abort();vl2Worker?.terminate();
+  vl2Abort=null;vl2Worker=null;vl2Drag=null;
+  const old=vl2Scene;vl2Scene=null;if(old)void old.session.dispose();
+  vl2Canvas.hidden=true;$("mapblock-reconstructed-controls").hidden=true;
+  vl2Pick.replaceChildren();$("mapblock-reconstruct").disabled=true;
+  $("mapblock-reconstruct-cancel").disabled=true;
+  vl2Status.textContent="Выберите клетку для реконструкции участка 2×2.";
+}
+function vl2Ready() {
+  $("mapblock-reconstruct").disabled=!(u3Active&&u3FloorData?.width===10&&
+    u3FloorData?.height===10&&u3SelectedCell&&!vl2Worker);
+}
+function vl2CheckReport(part,pack,report,hashes,datasets) {
+  const proof=JSON.parse(pack.proof);
+  const expected={map:hashes.get("map"),loft:hashes.get("loft"),palette:hashes.get("palette"),
+    selected_mcd:hashes.get(datasets.find(d=>d.id===part.dataset)?.file),
+    pck:hashes.get("pck:"+part.dataset),tab:hashes.get("tab:"+part.dataset)};
+  if(JSON.stringify(report.tile)!==JSON.stringify(part.tile)||
+    report.source?.dataset_label!==part.dataset||report.source?.local_index!==part.record||
+    report.source?.part!==part.part||report.source_index!==part.sourceIndex||
+    report.right_half!==part.rightHalf||report.material!=="stone"||report.slot!==0||
+    !Number.isInteger(report.occupied)||report.occupied<0||report.occupied>6144||
+    report.voxel_checks!==6144||proof.occupied!==report.occupied||
+    Object.entries(expected).some(([k,v])=>!v||report.input_sha256?.[k]!==v)||
+    JSON.stringify(report.dataset_order)!==JSON.stringify(datasets.map(d=>({id:d.id,sha256:hashes.get(d.file)}))))
+    throw Error("E_VL2_SOURCE_BINDING");
+  return proof;
+}
+function vl2View(scene) {
+  return {schema:"fgmv-view-state/1",revision:"vl2-view-"+(++scene.serial),
+    camera:{kind:"orbit-3d",yaw:scene.yaw,pitch:scene.pitch,distance:scene.distance,
+      orthographicHeight:scene.height,focusWorld:scene.focus},
+    viewport:{width:840,height:540,pixelRatio:1},showCellGrid:false,
+    ...(vl2Pick.value?{selectedInstanceId:vl2Pick.value}:{})};
+}
+async function vl2Draw(scene) {
+  const v=scene.session.setView(vl2View(scene));
+  const result=await scene.session.renderFrame({expectedSceneRevision:scene.revision,
+    expectedViewRevision:v.viewRevision,sessionEpoch:v.sessionEpoch});
+  if(vl2Scene!==scene||scene.epoch!==vl2Epoch)return;
+  if(result.status!=="rendered")throw Error(result.reason??"E_VL2_FRAME");
+  vl2Canvas.dataset.frame=String(result.frameNumber);
+}
+function vl2Schedule() {
+  const scene=vl2Scene;if(!scene)return;
+  scene.pending=true;if(scene.drawing)return;
+  scene.drawing=true;
+  void (async()=>{
+    try{
+      while(scene.pending&&vl2Scene===scene){scene.pending=false;await vl2Draw(scene)}
+    }catch(error){
+      if(vl2Scene===scene){vl2Retire();vl2Status.textContent="VL2_ERROR · "+error.message;vl2Ready()}
+    }finally{scene.drawing=false}
+  })();
+}
+function vl2Bind(canvas) {
+  canvas.addEventListener("pointerdown",e=>{
+    if(!vl2Scene||canvas!==vl2Canvas||e.button!==0)return;
+    vl2Drag={id:e.pointerId,x:e.clientX,y:e.clientY};canvas.setPointerCapture(e.pointerId);
+  });
+  canvas.addEventListener("pointermove",e=>{
+    const d=vl2Drag,scene=vl2Scene;if(!d||!scene||canvas!==vl2Canvas||d.id!==e.pointerId)return;
+    scene.yaw+=(e.clientX-d.x)*.012;scene.pitch=Math.max(-1.5,Math.min(1.5,scene.pitch+(e.clientY-d.y)*.012));
+    d.x=e.clientX;d.y=e.clientY;vl2Schedule();
+  });
+  for(const name of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(name,()=>{vl2Drag=null});
+  canvas.addEventListener("wheel",e=>{
+    if(!vl2Scene||canvas!==vl2Canvas)return;e.preventDefault();vl2Zoom(e.deltaY>0?1.15:1/1.15);
+  },{passive:false});
+}
+function vl2Zoom(factor) {
+  const scene=vl2Scene;if(!scene)return;
+  scene.distance=Math.max(.35,Math.min(4,scene.distance*factor));vl2Schedule();
+}
+async function vl2Start() {
+  const data=u3FloorData,snapshot=catalog,cell=u3SelectedCell;
+  if(!data||!snapshot||!cell||!u3Active||data.source!==inspectedMap||
+     data.width!==10||data.height!==10)return;
+  vl2Retire();
+  const token=vl2Epoch,controller=new AbortController();vl2Abort=controller;
+  const current=data.source,settings=snapshot.result;
+  const ax=Math.min(cell.x,8),ay=Math.min(cell.y,8);
+  const rows=data.rows.filter(p=>p.tile[0]>=ax&&p.tile[0]<ax+2&&p.tile[1]>=ay&&p.tile[1]<ay+2);
+  const check=()=>{
+    if(token!==vl2Epoch||controller.signal.aborted||!u3Active||u3FloorData!==data||
+      inspectedMap!==current||catalog!==snapshot||String(data.floor)!==$("mapblock-floor").value||
+      u3SelectedCell?.x!==cell.x||u3SelectedCell?.y!==cell.y)throw Error("E_VL2_CANCELLED");
+  };
+  let worker=null,active=null;
+  $("mapblock-reconstruct-cancel").disabled=false;
+  vl2Status.textContent="VL2_LOADING · локальная реконструкция участка ("+ax+","+ay+")…";
+  const started=performance.now();
+  try{
+    if(!rows.length||rows.length>16||new Set(rows.map(p=>p.sourcePartRef)).size!==rows.length)
+      throw Error("E_VL2_SCOPE");
+    const inputs=new Map(current.inputs);
+    inputs.set("loft",resolveFile(snapshot.index,settings.loft));
+    inputs.set("palette",resolveFile(snapshot.index,settings.palette));
+    for(const dataset of new Set(rows.map(p=>p.dataset))){
+      const terrain=settings.terrain[dataset];if(!terrain)throw Error("E_VL2_BINDING");
+      inputs.set("pck:"+dataset,resolveFile(snapshot.index,terrain.pck));
+      inputs.set("tab:"+dataset,resolveFile(snapshot.index,terrain.tab));
+    }
+    checkInputSizes(inputs);
+    const bytes=new Map(),hashes=new Map();
+    for(const [name,input] of inputs){
+      const b=input instanceof Uint8Array?input.slice():new Uint8Array(await input.arrayBuffer());
+      check();if(b.length!==(input instanceof Uint8Array?input.length:input.size))throw Error("E_VL2_INPUT_SIZE");
+      bytes.set(name,b);hashes.set(name,hex(new Uint8Array(await crypto.subtle.digest("SHA-256",b))));check();
+    }
+    worker=new Worker("./engine/worker.mjs",{type:"module"});vl2Worker=worker;
+    const call=connection(worker,controller.signal),models=[],instances=[],packages=[],geometries=[],sources=[];
+    const seen=new Map(),encoder=new TextEncoder();
+    let empty=0,totalBytes=0,expandedVertices=0,expandedFaces=0;
+    for(const [i,part] of rows.entries()){
+      check();vl2Status.textContent="VL2_LOADING · R06 "+(i+1)+"/"+rows.length+" · "+part.dataset+" №"+part.record;
+      const staged=new Map([...current.inputs.keys()].map(k=>[k,bytes.get(k)]));
+      for(const [name,key] of [["loft","loft"],["palette","palette"],["pck","pck:"+part.dataset],["tab","tab:"+part.dataset]])staged.set(name,bytes.get(key));
+      checkInputSizes(staged);await call({action:"clear"});check();
+      for(const [file,b] of staged)for(let offset=0;offset<b.length;offset+=CHUNK){
+        await call({action:"append",file,offset,hex:hex(b.subarray(offset,offset+CHUNK))});check();
+      }
+      const spec={algorithm:"r06-cell/1",coreRevision:CORE,budget:6144,
+        sourceBindings:{map:"map",loft:"loft",datasets:current.datasets,
+          sprite:{dataset:part.dataset,pck:"pck",tab:"tab",palette:"palette"}},
+        parameters:{tile:part.tile,part:part.part,material:"stone",frameSlot:0,
+          tabBits:settings.tabBits,paletteIndex:settings.paletteIndex}};
+      const run=await call({action:"start",spec});check();
+      if(run.state!=="RUNNING")throw Error("E_VL2_R06_STATE");
+      const step=await call({action:"step",runId:run.runId});check();
+      if(step.state!=="COMPLETED")throw Error("E_VL2_R06_STATE");
+      const final=await call({action:"finalize",runId:run.runId});check();
+      if(final.state!=="COMPLETED")throw Error("E_VL2_R06_STATE");
+      const pack=final.result,{report}=await verifyPack(pack,part.tile);check();
+      const proof=vl2CheckReport(part,pack,report,hashes,current.datasets);
+      if(report.tab_bits!==settings.tabBits||report.palette_index!==settings.paletteIndex)throw Error("E_VL2_SOURCE_BINDING");
+      if(report.occupied===0){
+        if(/^(v|f) /m.test(pack.preview))throw Error("E_VL2_EMPTY_MESH");
+        empty++;sources.push({part,empty:true});continue;
+      }
+      const key="m-"+proof.model_sha256,previous=seen.get(key);
+      const nV=(pack.preview.match(/^v /gm)??[]).length,nF=(pack.preview.match(/^f /gm)??[]).length;
+      expandedVertices+=nV;expandedFaces+=nF;
+      if(!nV||!nF||expandedVertices>20000||expandedFaces>20000)throw Error("E_VL2_GEOMETRY_LIMIT");
+      if(previous&&previous!==proof.mesh_sha256)throw Error("E_VL2_GEOMETRY_BINDING");
+      if(!previous){
+        const model=JSON.parse(pack.model),pb=encoder.encode(pack.model),mb=encoder.encode(pack.preview);
+        totalBytes+=pb.length+mb.length;if(totalBytes>2*1024*1024)throw Error("E_VL2_GEOMETRY_LIMIT");
+        const params=await sha256(JSON.stringify(model.generation));check();
+        models.push({key,package:{format:"fgm-package/1",byteLength:pb.length,packageSha256:proof.model_sha256}});
+        packages.push({modelKey:key,bytes:pb});
+        geometries.push({modelKey:key,bytes:mb,geometry:{schema:"fgmv-derived-geometry/1",
+          sourcePackageSha256:proof.model_sha256,meshSha256:proof.mesh_sha256,meshFormat:"obj/1",
+          recipe:{schema:"fgmv-geometry-recipe/1",algorithmId:"r06-cell",algorithmVersion:"1",
+            parametersSha256:params,deterministicSeed:model.model.seed,detailDepth:0}}});
+        seen.set(key,proof.mesh_sha256);
+      }
+      const instanceId="sp-"+part.sourcePartRef.replace("/",":");
+      const [x,y,z]=part.tile;
+      instances.push({instanceId,modelKey:key,stateRevision:"r06",placement:{units:"fgm-voxel",
+        translation:{x:16*x,y:16*y,z:24*z},quarterTurnsZ:0}});
+      sources.push({part,instanceId,modelSha256:proof.model_sha256,meshSha256:proof.mesh_sha256});
+    }
+    if(!instances.length)throw Error("E_VL2_NO_GEOMETRY");
+    check();
+    const revision="vl2-"+await sha256(JSON.stringify({sourceDigest:current.sourceDigest,
+      region:[ax,ay,data.floor],sources: sources.map(s=>[s.part.sourcePartRef,s.modelSha256??null,s.meshSha256??null])}));check();
+    const {createRendererSessionV1}=await import("./whole-ui.mjs");check();
+    const target=vl2Canvas.cloneNode(false);target.width=840;target.height=540;
+    active=await createRendererSessionV1({canvas:target,preferredBackend:"webgpu",fallbackPolicy:"reject"});check();
+    const loaded=await active.loadScene({snapshot:{schema:"fgmv-scene-snapshot/1",revision,models,instances},
+      packages,geometries},{signal:controller.signal});check();
+    const scene={session:active,revision:loaded.sceneRevision,epoch:token,serial:0,
+      yaw:.65,pitch:.6,distance:1,height:64,focus:{x:16*ax+16,y:16*ay+16,z:24*data.floor+12},
+      pending:false,drawing:false};
+    vl2Pick.replaceChildren(new Option("Все части",""));
+    for(const s of sources){
+      const label=s.part.tile.join(",")+" · "+u3Name(s.part.part)+" · "+s.part.dataset+" №"+s.part.record;
+      const option=new Option(label+(s.empty?" · пустая геометрия":""),s.instanceId??"");
+      if(s.empty)option.disabled=true;
+      vl2Pick.add(option);
+    }
+    const v=active.setView(vl2View(scene));
+    const first=await active.renderFrame({expectedSceneRevision:scene.revision,expectedViewRevision:v.viewRevision,sessionEpoch:v.sessionEpoch,signal:controller.signal});check();
+    if(first.status!=="rendered")throw Error(first.reason??"E_VL2_FRAME");
+    vl2Canvas.replaceWith(target);vl2Canvas=target;vl2Bind(target);
+    vl2Scene=scene;target.dataset.frame=String(first.frameNumber);target.hidden=false;
+    $("mapblock-reconstructed-controls").hidden=false;
+    active.subscribeBackendEvents(()=>{
+      if(vl2Scene===scene){vl2Retire();vl2Status.textContent="VL2_ERROR · E_SESSION_DEVICE_LOST";vl2Ready()}
+    });
+    if(vl2Scene!==scene)throw Error("E_SESSION_DEVICE_LOST");
+    vl2Status.textContent="VL2_READY · "+rows.length+" частей · "+instances.length+" экземпляров · "+
+      models.length+" моделей · "+empty+" пустых · "+Math.round(performance.now()-started)+" мс · R06, не R07";
+  }catch(error){
+    if(token===vl2Epoch){vl2Retire();vl2Status.textContent="VL2_ERROR · "+error.message;vl2Ready()}
+  }finally{
+    worker?.terminate();
+    if(vl2Worker===worker){vl2Worker=null;vl2Abort=null;vl2Ready()}
+    if(active&&vl2Scene?.session!==active)await active.dispose();
+    if(token===vl2Epoch)$("mapblock-reconstruct-cancel").disabled=true;
+  }
+}
+$("mapblock-reconstruct").addEventListener("click",()=>void vl2Start());
+$("mapblock-reconstruct-cancel").addEventListener("click",()=>{vl2Retire();vl2Ready()});
+$("mapblock-reconstructed-minus").addEventListener("click",()=>vl2Zoom(1.25));
+$("mapblock-reconstructed-plus").addEventListener("click",()=>vl2Zoom(.8));
+$("mapblock-reconstructed-reset").addEventListener("click",()=>{
+  if(!vl2Scene)return;Object.assign(vl2Scene,{yaw:.65,pitch:.6,distance:1});vl2Schedule();
+});
+vl2Pick.addEventListener("change",vl2Schedule);
+
 function u3Retire() {
-  vl1Retire();
+  vl2Retire();vl1Retire();
   ++u3Epoch;
   u3Abort?.abort();
   u3Worker?.terminate();
@@ -1237,7 +1455,8 @@ function u3CellSelect(cell,button=null,focus=false) {
   const data=u3FloorData;
   if(!data||!u3Active||data.source!==inspectedMap ||
      $("mapblock-floor").value!==String(data.floor)||!cell)return;
-  u3SelectedCell=cell;u3SelectedPart=null;
+  if(u3SelectedCell?.x!==cell.x||u3SelectedCell?.y!==cell.y)vl2Retire();
+  u3SelectedCell=cell;u3SelectedPart=null;vl2Ready();
   for(const node of $("mapblock-grid").querySelectorAll(".mapblock-cell"))
     node.setAttribute("aria-pressed",String(Number(node.dataset.x)===cell.x&&
       Number(node.dataset.y)===cell.y));
@@ -1392,7 +1611,7 @@ function u3SetActive(active){
   ++u3TransferEpoch;
   u3Active=active;
   if(!active){
-    vl1Retire();
+    vl2Retire();vl1Retire();
     if(u3Worker){
       u3Retire();
       u3Status("READY · повторно откройте MapBlock для чтения этажа.");
@@ -1402,7 +1621,7 @@ function u3SetActive(active){
   u3RenderLibrary();
   if(inspectedMap && !$("mapblock-floor").disabled && !u3FloorData)
     void u3LoadFloor();
-  else vl1Ready();
+  else {vl1Ready();vl2Ready()}
 }
 $("mapblock-library").addEventListener("change",()=>{
   const id=$("mapblock-library").value;

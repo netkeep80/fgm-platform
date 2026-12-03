@@ -1,6 +1,8 @@
 // R06 whole-object UI: transport/view only. The canonical builder is pinned C++20/WASM.
 import {sha256} from "./r05-view.mjs";
 import {createRendererSessionV1} from "./renderer-session.mjs";
+// One inlined RendererSession factory for Whole and source-linked cluster.
+export {createRendererSessionV1};
 const $=id=>document.getElementById(id);
 const CORE="ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const NAMES=["model.fgm.json","slices.json","preview.obj","report.json","input-proof.json"];
