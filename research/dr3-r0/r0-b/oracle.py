@@ -732,7 +732,7 @@ def b2b_fragment_cli(argv):
 
 # B2c.3: bounded serialized-package C1 runner. Intentionally separate from the
 # planar fragment path; single contribution / one placed instance only.
-def b2c_algebraic_cli(argv,c2=False):
+def b2c_algebraic_cli(argv,c2=False,multi=False):
     """B2c.1 bounded exact univariate root kernel; no field or renderer."""
     from fractions import Fraction as Q
     from math import gcd,lcm,isqrt
@@ -940,7 +940,7 @@ def b2c_algebraic_cli(argv,c2=False):
             return [op,center,size]
         return walk(f['program']['root'],(Q(0),)*3,[],1,set()),occurrences
 
-    def c2_certificate(hit,shape,occ,package,scene,pkg_hash):
+    def c2_certificate(hit,shape,occ,package,scene,pkg_hash,context=None):
         # Bounded C2 world mode: one package contribution and one instance.
         # C1 status/rank gate is inherited; no surface-fragment extraction here.
         if hit is None:return None
@@ -987,13 +987,21 @@ def b2c_algebraic_cli(argv,c2=False):
             if k[0]=='plane':direction=[Root(q=Q(side*int(j==int(k[1])))) for j in range(3)];norm=Q(1)
             else:direction=[p[j].affine(-2*side*Q(k[j+1]),2*side) for j in range(3)];norm=4*Q(k[4])
             normal={'kind':'UNIQUE','direction':[v.key() for v in direction],'normSquared':str(norm),'approx':[approx(v)/float(norm)**.5 for v in direction]}
-        i=scene['instances'][0];c=package['model']['contributions'][0]
-        owner=[i['id'],c['id'],c['material'],c['priority']]
-        # In this limited scope every negative sector belongs to the single contribution.
-        sector_owners=[[list(v),owner] for v,b in sorted(table.items()) if b]
+        if context is None:
+            i=scene['instances'][0];c=package['model']['contributions'][0]
+            owner=[i['id'],c['id'],c['material'],c['priority']]
+            sector_owners=[[list(v),owner] for v,b in sorted(table.items()) if b]
+            snapshot={'sceneSha256':sha(canon(scene)),'packageSha256':pkg_hash,'modelJsonSha256':sha(canon(package['model'])),'placementSha256':sha(canon(i))}
+            mode='world';instance=None
+        else:
+            mode,snapshot,owners,instance=context;sector_owners=[]
+            for v,inside in sorted(table.items()):
+                retained=multi_retained(owners,signs|dict(zip(zero,v)))
+                require(bool(retained)==inside,'C2_OWNER_SECTOR')
+                if retained:sector_owners.append([list(v),list(min(retained,key=lambda x:(-x[3],x[0],x[1])))])
         require(bool(sector_owners),'C2_OWNER')
-        snapshot={'sceneSha256':sha(canon(scene)),'packageSha256':pkg_hash,'modelJsonSha256':sha(canon(package['model'])),'placementSha256':sha(canon(i))}
-        signature=[snapshot,'world',[list(k) for k in support],orientation,active]
+        winners=sorted({tuple(o) for _,o in sector_owners});object_ids=sorted({o[0] for o in winners})
+        signature=[snapshot,mode,[list(k) for k in support],orientation,active]
         global_key=[signature,hit['point']]
         def exact_floor(r,level):
             v=r.affine(0,2**level);a,b=v.bracket();lo=a.numerator//a.denominator;hi=b.numerator//b.denominator+1
@@ -1004,20 +1012,92 @@ def b2c_algebraic_cli(argv,c2=False):
             return lo
         addresses=[]
         for level in (0,1,2):
-            addr=['world',snapshot,'1',level,[exact_floor(rk(v),level) for v in hit['point']]]
+            point=list(map(rk,hit['point']))
+            if instance is not None:
+                R=instance['rotation'];T=instance['translation'];scale=Q(instance['scale'])
+                point=[point[a].affine(-Q(R[a][j])*Q(T[a])/scale,Q(R[a][j])/scale) for j in range(3) for a in range(3) if R[a][j]]
+            namespace='world' if instance is None else ['instance',instance['id']]
+            addr=[namespace,snapshot,'1',level,[exact_floor(v,level) for v in point]]
             addresses.append({'address':addr,'boundaryFragmentId':[global_key,addr]})
-        return {'zeroWitnessSet':witnesses,'supportSet':[list(k) for k in support],'boundaryPrimitiveId':active,'coincidentProvenance':coincident,'orientation':orientation,'normal':normal,'sectorOwners':sector_owners,'visibleMaterialContributorId':[owner],'objectInstanceId':[i['id']],'ownerStatus':'UNIQUE_OWNER','surfaceSignature':signature,'globalHitKey':global_key,'fragments':addresses}
+        return {'zeroWitnessSet':witnesses,'supportSet':[list(k) for k in support],'boundaryPrimitiveId':active,'coincidentProvenance':coincident,'orientation':orientation,'normal':normal,'sectorOwners':sector_owners,'visibleMaterialContributorId':[list(o) for o in winners],'objectInstanceId':object_ids,'ownerStatus':'UNIQUE_OWNER' if len(winners)==1 else 'AMBIGUOUS_OWNER','surfaceSignature':signature,'globalHitKey':global_key,'fragments':addresses}
+
+    # B2c.6: compose independently decoded contributions before C1 resolution.
+    def multi_compile(pkgs,scene,expr):
+        inst={i['id']:i for i in scene['instances']};counts={};occ=[]
+        require(0<len(inst)<=8 and len(inst)==len(scene['instances']),'INSTANCE_LIMIT')
+        def join(parts):
+            v=parts[0]
+            for x in parts[1:]:v=['union',v,x]
+            return v
+        def walk(e,sp=(),pol=1):
+            require(len(sp)<16,'SCENE_DEPTH')
+            if not isinstance(e,str):
+                require(isinstance(e,list) and len(e)==3 and e[0] in ('union','intersection','subtract'),'SCENE_EXPRESSION')
+                op,l,r=e;a,ao=walk(l,sp+('left',),pol);b,bo=walk(r,sp+('right',),-pol if op=='subtract' else pol)
+                return [op,a,b],[op,ao,bo]
+            i=inst[e];pkg=pkgs[i['package']];cs=pkg['model']['contributions']
+            require(0<len(cs)<=8 and len({c['id'] for c in cs})==len(cs),'CONTRIBUTION_LIMIT')
+            parts=[];owners=[]
+            for c in sorted(cs,key=lambda c:c['id']):
+                require(type(c['priority'])==int and isinstance(c['id'],str) and isinstance(c['material'],str),'OWNER_FORMAT')
+                single=dict(pkg,model=dict(pkg['model'],contributions=[c]));shape,paths=shape_from_bytes(single,dict(mode='world',expr=e,instances=[i]))
+                key=(e,c['id']);counts[key]=counts.get(key,0)+len(paths);require(counts[key]<=16,'OCCURRENCE_LIMIT')
+                occ.extend([x[:4]+[list(sp),x[5]*pol] for x in paths]);parts.append(shape);owners.append(['owner',(e,c['id'],c['material'],c['priority']),shape])
+            return join(parts),join(owners)
+        shape,owners=walk(expr);return shape,occ,owners
+
+    def multi_retained(n,signs):
+        def inside(g):
+            if g[0]=='sphere':return signs[tuple(map(str,('sphere',*g[1],g[2]**2)))]<0
+            if g[0]=='box':return all(signs[tuple(map(str,('plane',j,g[1][j]+side*g[2][j])))]*side<0 for j in range(3) for side in (-1,1))
+            a,b=inside(g[1]),inside(g[2]);return a or b if g[0]=='union' else a and b if g[0]=='intersection' else a and not b
+        if n[0]=='owner':return {n[1]} if inside(n[2]) else set()
+        a,b=multi_retained(n[1],signs),multi_retained(n[2],signs)
+        return a|b if n[0]=='union' else a|b if n[0]=='intersection' and a and b else a if n[0]=='subtract' and not b else set()
+
+    def multi_cli(m,pkgs):
+        require(m['schema']=='r0b-f06-multi/1','MANIFEST_SCHEMA');scenes={}
+        for k,scene in m['scenes'].items():
+            mode=scene['mode'];require(mode in ('world','opaque'),'SCENE_MODE');ins=scene['instances']
+            require(0<len(ins)<=8 and len({i['id'] for i in ins})==len(ins),'INSTANCE_LIMIT')
+            require(all(isinstance(i['id'],str) and i['id'] and i['id'].isascii() for i in ins),'INSTANCE_ID')
+            if mode=='opaque':require(scene['expr'] is None,'SCENE_EXPRESSION')
+            # Canonical ordering for placement-list permutation of the same snapshot.
+            snapshot={'sceneSha256':sha(canon(dict(scene,instances=sorted(ins,key=lambda i:i['id'])))),
+                      'bindings':[[i['id'],m['packages'][i['package']]['raw_sha256'],sha(canon(pkgs[i['package']]['model'])),sha(canon(i))] for i in sorted(ins,key=lambda i:i['id'])]}
+            graphs=[(None,*multi_compile(pkgs,scene,scene['expr']))] if mode=='world' else [(i,*multi_compile(pkgs,scene,i['id'])) for i in sorted(ins,key=lambda i:i['id'])]
+            scenes[k]=(mode,snapshot,graphs)
+        out=[]
+        for row in m['rows']:
+            mode,snapshot,graphs=scenes[row['scene']];r=row['ray'];require(len(r['o'])==3 and len(r['d'])==3 and all(abs(Q(v))<=64 for v in r['o']+r['d']) and any(map(Q,r['d'])) and 0<=Q(r['near'])<Q(r['far'])<=256,'UNSUPPORTED_RAY_DOMAIN')
+            parts=[]
+            for i,shape,occ,owners in graphs:
+                res=algebraic_trace(dict(name=row['id'],shape=shape,**r));c=c2_certificate(res['hit'],shape,occ,None,None,None,(mode,snapshot,owners,i));parts.append({'instance':None if i is None else i['id'],'result':res,'occurrences':occ,'c2':c})
+            bad=[p['result']['status'] for p in parts if p['result']['status'].startswith('UNSUPPORTED')];hits=[p for p in parts if p['result']['status']=='HIT']
+            def rk(k):return Root(q=Q(k[1])) if k[0]=='Q' else Root(p=tuple(k[1:4]),ordinal=k[4])
+            def compare_hit(a,b):
+                c=compare(rk(a['result']['hit']['t']),rk(b['result']['hit']['t']))
+                if c:return c
+                def rank(p):return min((-v[3],v[0],v[1]) for v in p['c2']['visibleMaterialContributorId'])
+                x,y=rank(a),rank(b);return (x>y)-(x<y)
+            status='UNSUPPORTED_SINGULAR_BOUNDARY' if 'UNSUPPORTED_SINGULAR_BOUNDARY' in bad else 'UNSUPPORTED_RAY_ON_SURFACE' if bad else 'HIT' if hits else 'MISS'
+            winner=min(hits,key=cmp_to_key(compare_hit)) if status=='HIT' else None
+            out.append({'id':row['id'],'status':status,'parts':parts,'selected':None if winner is None else {'instance':winner['instance'],'t':winner['result']['hit']['t'],'c2':winner['c2']}})
+        return out
 
     def sha(b):return hashlib.sha256(b).hexdigest()
     def canon(x):return json.dumps(x,sort_keys=True,separators=(',',':')).encode()
     require(len(argv)==3,'usage: oracle.py algebraic <inputs> <manifest-sha> <output>')
     root=pathlib.Path(argv[0]);out=pathlib.Path(argv[2]);require(not out.exists(),'OUTPUT_EXISTS')
     raw=(root/'manifest.json').read_bytes();require(sha(raw)==argv[1],'MANIFEST_IDENTITY');m=json.loads(raw)
-    require(m.get('schema')=='r0b-f06-algebraic/1','MANIFEST_SCHEMA');rows=m['rows'];ids=[r['id'] for r in rows]
+    require(m.get('schema')==('r0b-f06-multi/1' if multi else 'r0b-f06-algebraic/1'),'MANIFEST_SCHEMA');rows=m['rows'];ids=[r['id'] for r in rows]
     require(bool(ids) and all(isinstance(k,str) and k for k in ids) and len(set(ids))==len(ids),'REPLAY_CARDINALITY')
     pkgs={}
     for k,v in m['packages'].items():
         name=v['file'];require(pathlib.Path(name).name==name,'PACKAGE_PATH');b=(root/name).read_bytes();require(sha(b)==v['raw_sha256'],'PACKAGE_IDENTITY');pkgs[k]=json.loads(b)
+    if multi:
+        results=multi_cli(m,pkgs);require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
+        b=canon({'schema':'r0b-f06-multi-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b);print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
     scenes={}
     for k,s in m['scenes'].items():
         shape,occ=shape_from_bytes(pkgs[s['instances'][0]['package']],s);scenes[k]=(shape,occ)
@@ -1034,6 +1114,8 @@ def b2c_algebraic_cli(argv,c2=False):
 
 if __name__=='__main__':
     import sys
+    if len(sys.argv)>1 and sys.argv[1]=='algebraic-multi':
+        raise SystemExit(b2c_algebraic_cli(sys.argv[2:],multi=True))
     if len(sys.argv)>1 and sys.argv[1]=='algebraic-c2':
         raise SystemExit(b2c_algebraic_cli(sys.argv[2:],c2=True))
     if len(sys.argv)>1 and sys.argv[1]=='algebraic':
