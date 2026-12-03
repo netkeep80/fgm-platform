@@ -16,6 +16,7 @@ const MAX_SOURCE = 1024 * 1024;
 const MAX_TOTAL = 2 * 1024 * 1024;
 const MAX_VERTICES = 20000;
 const MAX_FACES = 20000;
+const MAX_MODELS = 16, MAX_INSTANCES = 64;
 const DIMENSION = 4096;
 const CAPABILITIES: RendererCapabilitiesV1 = Object.freeze({
   schema: "fgmv-renderer-capabilities/1",
@@ -29,7 +30,9 @@ const CAPABILITIES: RendererCapabilitiesV1 = Object.freeze({
 type P3 = readonly [number, number, number];
 type Mesh = { readonly vertices: readonly P3[]; readonly faces: readonly (readonly number[])[] };
 type Loaded = {readonly snapshot: SceneSnapshotV1; readonly mesh: Mesh;
-  readonly geometry: DerivedGeometryV1; readonly cacheKey: string};
+  readonly geometry: DerivedGeometryV1; readonly cacheKey: string;
+  readonly multi: boolean; readonly faceOwners: readonly string[];
+  readonly diameter: number};
 
 function fail(code: string): never { throw Error(code); }
 function record(x: unknown): x is Record<string, unknown> {
@@ -104,30 +107,49 @@ async function digest(bytes: Uint8Array): Promise<string> {
   return [...new Uint8Array(data)].map(b => b.toString(16).padStart(2, "0")).join("");
 }
 function packageMetadata(request: SceneLoadRequest): void {
-  const snap = request?.snapshot;
-  if (snap?.schema !== "fgmv-scene-snapshot/1" || !id(snap.revision)
-      || !Array.isArray(snap.models) || snap.models.length !== 1
-      || !Array.isArray(snap.instances) || snap.instances.length !== 1
-      || !Array.isArray(request.packages) || request.packages.length !== 1
-      || !Array.isArray(request.geometries) || request.geometries.length !== 1)
-    fail("E_SESSION_SCOPE"); // S3-S2A — один цельный объект, один экземпляр.
-  const model = snap.models[0], instance = snap.instances[0], payload = request.packages[0];
-  if (!id(model?.key) || model.package?.format !== "fgm-package/1"
-      || !hash(model.package.packageSha256) || !Number.isSafeInteger(model.package.byteLength)
-      || model.package.byteLength < 1 || model.package.byteLength > MAX_SOURCE
-      || model.package.verifiedC04Identity !== undefined) fail("E_SESSION_PACKAGE");
-  // Проверка C04-инварианта недоступна здесь. Даже branded строка не подтверждает Core.
-  if (payload?.modelKey !== model.key || !id(instance?.instanceId)
-      || !id(instance?.stateRevision) || instance.modelKey !== model.key
-      || instance.placement?.units !== "fgm-voxel" || !xyz(instance.placement.translation)
-      || ![0,1,2,3].includes(instance.placement.quarterTurnsZ)) fail("E_SESSION_BINDING");
-  const geometry = request.geometries[0]?.geometry;
-  geometryCacheKey(geometry);
-  if (geometry.sourcePackageSha256 !== model.package.packageSha256) fail("E_SESSION_BINDING");
-  if (geometry.cellBindings !== undefined && (!Array.isArray(geometry.cellBindings)
-      || geometry.cellBindings.length < 2 || geometry.cellBindings.length > 8
-      || geometry.cellBindings.some((p: WorldXYZ) => !xyz(p) || !Number.isInteger(p.x)
-        || !Number.isInteger(p.y) || !Number.isInteger(p.z)))) fail("E_SESSION_CELLS");
+  const snap=request?.snapshot;
+  if(snap?.schema!=="fgmv-scene-snapshot/1"||!id(snap.revision)||
+     !Array.isArray(snap.models)||snap.models.length<1||snap.models.length>MAX_MODELS||
+     !Array.isArray(snap.instances)||snap.instances.length<1||snap.instances.length>MAX_INSTANCES||
+     !Array.isArray(request.packages)||request.packages.length!==snap.models.length||
+     !Array.isArray(request.geometries)||request.geometries.length!==snap.models.length)
+    fail("E_SESSION_SCOPE");
+  const multi=snap.models.length!==1||snap.instances.length!==1;
+  const models=new Map<string,typeof snap.models[number]>();
+  for(const model of snap.models){
+    if(!id(model?.key)||model.package?.format!=="fgm-package/1"||
+       !hash(model.package.packageSha256)||!Number.isSafeInteger(model.package.byteLength)||
+       model.package.byteLength<1||model.package.byteLength>MAX_SOURCE||
+       model.package.verifiedC04Identity!==undefined)fail("E_SESSION_PACKAGE");
+    if(models.has(model.key))fail("E_SESSION_BINDING");
+    models.set(model.key,model);
+  }
+  const packages=new Set<string>(),geometries=new Set<string>(),instances=new Set<string>(),used=new Set<string>();
+  for(const payload of request.packages){
+    if(!models.has(payload?.modelKey)||packages.has(payload.modelKey))fail("E_SESSION_BINDING");
+    packages.add(payload.modelKey);
+  }
+  for(const payload of request.geometries){
+    const key=payload?.modelKey??(multi?"":snap.models[0].key),model=models.get(key);
+    if(!model||geometries.has(key))fail("E_SESSION_BINDING");
+    geometries.add(key);
+    const geometry=payload.geometry;
+    geometryCacheKey(geometry);
+    if(geometry.sourcePackageSha256!==model.package.packageSha256)fail("E_SESSION_BINDING");
+    if(geometry.cellBindings!==undefined&&(multi||!Array.isArray(geometry.cellBindings)||
+       geometry.cellBindings.length<2||geometry.cellBindings.length>8||
+       geometry.cellBindings.some((p:WorldXYZ)=>!xyz(p)||!Number.isInteger(p.x)||
+       !Number.isInteger(p.y)||!Number.isInteger(p.z))))fail("E_SESSION_CELLS");
+    if(multi&&geometry.recipe.geometryProfileSha256!==undefined)fail("E_SESSION_PROFILE_GEOMETRY");
+  }
+  for(const instance of snap.instances){
+    if(!id(instance?.instanceId)||instances.has(instance.instanceId)||!id(instance.stateRevision)||
+       !models.has(instance.modelKey)||instance.placement?.units!=="fgm-voxel"||
+       !xyz(instance.placement.translation)||![0,1,2,3].includes(instance.placement.quarterTurnsZ))
+      fail("E_SESSION_BINDING");
+    instances.add(instance.instanceId);used.add(instance.modelKey);
+  }
+  if(used.size!==models.size)fail("E_SESSION_BINDING");
 }
 function parseObj(bytes: Uint8Array): Mesh {
   let source: string;
@@ -159,12 +181,15 @@ function validView(view: ViewStateV1, loaded: Loaded): ViewStateV1 {
       || !finite(view.camera.yaw) || !finite(view.camera.pitch)
       || !finite(view.camera.distance) || view.camera.distance <= 0
       || !xyz(view.camera.focusWorld) || !record(view.viewport)
+      || (view.camera.orthographicHeight!==undefined&&(!finite(view.camera.orthographicHeight)||
+          view.camera.orthographicHeight<1/1024||view.camera.orthographicHeight>4194304))
       || !Number.isSafeInteger(view.viewport.width) || !Number.isSafeInteger(view.viewport.height)
       || view.viewport.width < 1 || view.viewport.height < 1
       || view.viewport.width > DIMENSION || view.viewport.height > DIMENSION
       || !finite(view.viewport.pixelRatio) || view.viewport.pixelRatio < 0.5
       || view.viewport.pixelRatio > 4 || typeof view.showCellGrid !== "boolean") fail("E_SESSION_VIEW");
-  if (view.selectedInstanceId !== undefined && view.selectedInstanceId !== loaded.snapshot.instances[0].instanceId)
+  if(loaded.multi&&(view.showCellGrid||view.selectedCell!==undefined))fail("E_SESSION_CELLS");
+  if (view.selectedInstanceId !== undefined && !loaded.snapshot.instances.some(i=>i.instanceId===view.selectedInstanceId))
     fail("E_SESSION_SELECTION");
   if (view.selectedCell !== undefined && (!xyz(view.selectedCell) ||
       !loaded.geometry.cellBindings?.some(p => p.x===view.selectedCell?.x
@@ -192,12 +217,20 @@ function frameProjection(w: number,h: number,loaded: Loaded,view: ViewStateV1) {
   const tx=instance.placement.translation, q=instance.placement.quarterTurnsZ;
   const sin=Math.sin(yaw),cos=Math.cos(yaw),sp=Math.sin(pitch),cp=Math.cos(pitch);
   const project = (v: readonly number[]):P3 => {
-    const [rx,ry] = rotated(v[0],v[1],q);
-    const x=rx+tx.x-focusWorld.x,y=ry+tx.y-focusWorld.y,z=v[2]+tx.z-focusWorld.z;
+    const [rx,ry] = loaded.multi?[v[0],v[1]]:rotated(v[0],v[1],q);
+    const x=rx+(loaded.multi?0:tx.x)-focusWorld.x,y=ry+(loaded.multi?0:tx.y)-focusWorld.y,
+      z=v[2]+(loaded.multi?0:tx.z)-focusWorld.z;
     const dx=x*cos-y*sin,dy=x*sin+y*cos;
     return [dx,dy*sp-z*cp,dy*cp+z*sp];
   };
   const transformed=loaded.mesh.vertices.map(project);
+  // Fixed orthographic scale and focus for all instances. Legacy singleton autofit stays unchanged.
+  if(loaded.multi||view.camera.orthographicHeight!==undefined){
+    const height=view.camera.orthographicHeight??(loaded.diameter+2)*1.25*Math.max(1,h/w);
+    const scale=h/height/Math.max(.1,distance);
+    const screen=(p:P3):readonly [number,number]=>[w/2+p[0]*scale,h/2+p[1]*scale];
+    return {transformed,project,screen};
+  }
   const xx=transformed.map(p=>p[0]), yy=transformed.map(p=>p[1]);
   const minx=Math.min(...xx),maxx=Math.max(...xx),miny=Math.min(...yy),maxy=Math.max(...yy);
   const scale=Math.min(w/(maxx-minx+2),h/(maxy-miny+2))*.80/(Math.max(.1,distance));
@@ -216,11 +249,11 @@ function renderDiagnostic(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderi
   w: number,h: number, loaded: Loaded, view: ViewStateV1): void {
   const {transformed,project,screen}=frameProjection(w,h,loaded,view);
   ctx.fillStyle="#101b2b";ctx.fillRect(0,0,w,h);
-  const order=loaded.mesh.faces.map(f=>({f,depth:f.reduce((v,i)=>v+transformed[i][2],0)/f.length}));
+  const order=loaded.mesh.faces.map((f,index)=>({f,index,depth:f.reduce((v,i)=>v+transformed[i][2],0)/f.length}));
   order.sort((a,b)=>a.depth-b.depth);
-  for(const {f,depth} of order){
+  for(const {f,depth,index} of order){
     ctx.beginPath(); f.forEach((i,j)=>{const [x,y]=screen(transformed[i]);if(j)ctx.lineTo(x,y);else ctx.moveTo(x,y)});
-    ctx.closePath();ctx.fillStyle=depth>0?"#668c9c":"#517485";ctx.fill();
+    ctx.closePath();ctx.fillStyle=loaded.multi?(loaded.faceOwners[index]===view.selectedInstanceId?"#ffca62":"#517485"):(depth>0?"#668c9c":"#517485");ctx.fill();
     ctx.lineWidth=.7;ctx.strokeStyle="#91b7c1";ctx.stroke();
   }
   if (view.showCellGrid) for(const cell of loaded.geometry.cellBindings ?? []){
@@ -253,8 +286,9 @@ function gpuVertices(w:number,h:number,loaded:Loaded,view:ViewStateV1) {
   };
   const putMesh=(i:number,color:P3)=>put(transformed[i],color,
     (maxDepth-transformed[i][2]+1)/(maxDepth-minDepth+2));
-  for (const face of loaded.mesh.faces) {
-    const color:P3=face.reduce((sum,i)=>sum+transformed[i][2],0)>0 ? [102,140,156] : [81,116,133];
+  for (const [index,face] of loaded.mesh.faces.entries()) {
+    const color:P3=loaded.multi?(loaded.faceOwners[index]===view.selectedInstanceId?[255,202,98]:[81,116,133]):
+      (face.reduce((sum,i)=>sum+transformed[i][2],0)>0 ? [102,140,156] : [81,116,133]);
     for (let i=1;i+1<face.length;i++) {
       putMesh(face[0],color);putMesh(face[i],color);putMesh(face[i+1],color);
     }
@@ -455,26 +489,61 @@ export const createRendererSessionV1: CreateRendererSessionV1 = async (request: 
       ensureOpen();const generation=++epoch;loaded=null;view=null;clearPublished();wakeGpuWaiter();
       if(options?.signal?.aborted)fail("E_SESSION_ABORTED");
       packageMetadata(input);
-      const packageBytes=safeBytes(input.packages[0].bytes);
-      const geometryBytes=safeBytes(input.geometries[0].bytes);
-      if(packageBytes.length!==input.snapshot.models[0].package.byteLength
-         || packageBytes.length+geometryBytes.length>MAX_TOTAL)fail("E_SESSION_LIMIT");
-      const snapshot=own(input.snapshot),geometry=own(input.geometries[0].geometry);
-      const [packageHash,meshHash]=await Promise.all([digest(packageBytes),digest(geometryBytes)]);
+      const snapshot=own(input.snapshot),multi=snapshot.models.length!==1||snapshot.instances.length!==1;
+      const models=new Map(snapshot.models.map(m=>[m.key,m]));
+      // Validate aggregate sizes before copying; take all byte and metadata snapshots before await.
+      let total=0;
+      for(const payload of [...input.packages,...input.geometries]){
+        const bytes=payload.bytes;
+        if(!(bytes instanceof Uint8Array)||bytes.byteLength<1||bytes.byteLength>MAX_SOURCE||
+           (total+=bytes.byteLength)>MAX_TOTAL)fail("E_SESSION_LIMIT");
+      }
+      const packages=input.packages.map(p=>({modelKey:p.modelKey,bytes:safeBytes(p.bytes)}));
+      const geometries=input.geometries.map(g=>({modelKey:g.modelKey??snapshot.models[0].key,
+        geometry:own(g.geometry),bytes:safeBytes(g.bytes)}));
+      for(const p of packages)if(p.bytes.length!==models.get(p.modelKey)!.package.byteLength)fail("E_SESSION_LIMIT");
+      const [packageHashes,meshHashes]=await Promise.all([
+        Promise.all(packages.map(p=>digest(p.bytes))),Promise.all(geometries.map(g=>digest(g.bytes)))]);
       if(closed)fail("E_SESSION_DISPOSED");
       if(options?.signal?.aborted)fail("E_SESSION_ABORTED");
       if(generation!==epoch)fail("E_SESSION_STALE");
-      if(packageHash!==snapshot.models[0].package.packageSha256 || meshHash!==geometry.meshSha256)
-        fail("E_SESSION_DIGEST");
-      let parsed:unknown;
-      try{parsed=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(packageBytes))}
-      catch{return fail("E_SESSION_PACKAGE")}
-      if(!record(parsed)||parsed.format!=="fgm-package/1")fail("E_SESSION_PACKAGE");
-      const mesh=parseObj(geometryBytes);
+      for(const [i,p] of packages.entries()){
+        if(packageHashes[i]!==models.get(p.modelKey)!.package.packageSha256)fail("E_SESSION_DIGEST");
+        let parsed:unknown;
+        try{parsed=JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(p.bytes))}
+        catch{return fail("E_SESSION_PACKAGE")}
+        if(!record(parsed)||parsed.format!=="fgm-package/1")fail("E_SESSION_PACKAGE");
+      }
+      const meshes=new Map<string,Mesh>();
+      for(const [i,g] of geometries.entries()){
+        if(meshHashes[i]!==g.geometry.meshSha256)fail("E_SESSION_DIGEST");
+        meshes.set(g.modelKey,parseObj(g.bytes));
+      }
+      const geometry=geometries[0].geometry,faceOwners:string[]=[];
+      let mesh=meshes.get(snapshot.models[0].key)!,diameter=0;
+      if(multi){
+        const vertices:P3[]=[],faces:number[][]=[];
+        // Temporary derived presentation assembly only. Retain the distinct source snapshot
+        // and face owner IDs; do not generate or reinterpret a canonical FGM object.
+        const sorted=[...snapshot.instances].sort((a,b)=>a.instanceId<b.instanceId?-1:a.instanceId>b.instanceId?1:0);
+        for(const instance of sorted){
+          const m=meshes.get(instance.modelKey)!,offset=vertices.length,t=instance.placement.translation;
+          if(offset+m.vertices.length>MAX_VERTICES||faces.length+m.faces.length>MAX_FACES)fail("E_SESSION_OBJ_LIMIT");
+          for(const [x,y,z] of m.vertices){
+            const [rx,ry]=rotated(x,y,instance.placement.quarterTurnsZ);
+            vertices.push([rx+t.x,ry+t.y,z+t.z]);
+          }
+          for(const face of m.faces){faces.push(face.map(i=>i+offset));faceOwners.push(instance.instanceId)}
+        }
+        const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+        for(const p of vertices)for(let k=0;k<3;k++){lo[k]=Math.min(lo[k],p[k]);hi[k]=Math.max(hi[k],p[k])}
+        diameter=Math.hypot(...hi.map((v,k)=>v-lo[k]));
+        mesh={vertices,faces};
+      }
       if(options?.signal?.aborted)fail("E_SESSION_ABORTED");
       if(closed)fail("E_SESSION_DISPOSED");
       if(generation!==epoch)fail("E_SESSION_STALE");
-      loaded={snapshot,geometry,mesh,cacheKey:geometryCacheKey(geometry)};
+      loaded={snapshot,geometry,mesh,cacheKey:geometryCacheKey(geometry),multi,faceOwners,diameter};
       return {sceneRevision:snapshot.revision,sessionEpoch:generation};
     },
     setView(value):ViewReceipt {

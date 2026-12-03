@@ -92,7 +92,10 @@ body[data-workspace=mapblock] #mapblock-inspector:not([hidden]){display:flex}
 #mapblock-visual-scroll[hidden],#mapblock-visual-controls[hidden]{display:none}
 #mapblock-visual{display:block;width:auto;height:auto;min-height:0;max-height:none;max-width:none;flex:none;object-fit:fill;image-rendering:pixelated;cursor:grab;touch-action:none}
 #mapblock-visual-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-#mapblock-visual-status{overflow-wrap:anywhere}
+#mapblock-visual-status,#mapblock-reconstructed-status{overflow-wrap:anywhere}
+#mapblock-reconstructed{width:100%;height:auto;min-height:0;max-height:none;object-fit:contain;touch-action:none;cursor:grab;image-rendering:auto}
+#mapblock-reconstructed-controls{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#mapblock-reconstructed-controls[hidden]{display:none}
 #mapblock-grid-scroll{max-width:100%;overflow:auto;overscroll-behavior:contain;border:1px solid #526b83;border-radius:5px;max-height:62vh}
 #mapblock-grid{display:grid;gap:2px;padding:4px;width:max-content;min-width:100%;background:#122333}
 .mapblock-cell{min-width:42px;min-height:43px;padding:4px 2px;font:11px/1.4 monospace;text-align:center;background:#284258}
@@ -280,6 +283,12 @@ body:not([data-workspace=map]) #battlescape-panel{display:none}
 <p id="mapblock-visual-status" role="status" class="muted">Исходное изображение не загружено.</p>
 <div id="mapblock-visual-controls" hidden><button id="mapblock-visual-minus" type="button" aria-label="Уменьшить">−</button><span id="mapblock-visual-zoom">2×</span><button id="mapblock-visual-plus" type="button" aria-label="Увеличить">+</button><span class="muted">Перетаскивание — панорама; щелчок — исходная часть.</span></div>
 <div id="mapblock-visual-scroll" hidden><canvas id="mapblock-visual" width="1" height="1" aria-label="Исходное изображение выбранного этажа MapBlock"></canvas></div>
+<section id="mapblock-reconstructed-panel"><h3>Восстановленная геометрия · участок 2×2</h3>
+<p class="muted">Выберите клетку на исходном изображении или схеме. R06 строит независимые части по LOFT; это исходная гипотеза геометрии, не финальная реконструкция R07.</p>
+<div class="row"><button id="mapblock-reconstruct" type="button" disabled>Реконструировать участок</button><button id="mapblock-reconstruct-cancel" type="button" disabled>Прервать</button></div>
+<p id="mapblock-reconstructed-status" role="status" class="muted">Выберите клетку для реконструкции участка 2×2.</p>
+<div id="mapblock-reconstructed-controls" hidden><label for="mapblock-reconstructed-part">Часть</label><select id="mapblock-reconstructed-part"></select><button id="mapblock-reconstructed-minus" type="button">−</button><button id="mapblock-reconstructed-plus" type="button">+</button><button id="mapblock-reconstructed-reset" type="button">Сбросить вид</button><span class="muted">Мышь — вращение, колесо — масштаб.</span></div>
+<canvas id="mapblock-reconstructed" width="840" height="540" aria-label="Вращаемая восстановленная геометрия R06" hidden></canvas></section>
 <details id="mapblock-diagnostics" open><summary>Схема клеток R02</summary><div id="mapblock-grid-scroll"><div id="mapblock-grid" role="group" aria-label="Полная схема клеток исходного MAP-блока"></div></div></details>
 <p id="mapblock-selected" role="status">Клетка не выбрана.</p>
 <div id="mapblock-parts" role="group" aria-label="Нативные части выбранной клетки"></div>

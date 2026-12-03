@@ -142,3 +142,36 @@ test("previous frame cleared by failed load and idempotent dispose",async()=>{
  await s.dispose();assert.equal(canvas.ctx.clears,c+2);
 });
 console.log("RENDERER_SESSION_S3_S2A_RUNTIME_TESTS_PASS");
+test("VL2: repeated model placements, independent identity, bounded multi scope",async()=>{
+ const make=()=>{
+  const f=fixture(),r=f.request;
+  delete r.geometries[0].geometry.cellBindings;
+  r.geometries[0].modelKey="whole";
+  r.snapshot.instances.push({...r.snapshot.instances[0],instanceId:"instance-1",
+    placement:{translation:{x:40,y:0,z:0},quarterTurnsZ:1,units:"fgm-voxel"}});
+  delete f.view.selectedCell;f.view.showCellGrid=false;
+  f.view.selectedInstanceId="instance-1";f.view.camera.orthographicHeight=120;
+  return f;
+ };
+ const f=make(),s=await factory();
+ const sc=await s.loadScene(f.request),v=s.setView(f.view);
+ assert.equal((await s.renderFrame(context(sc,v))).status,"rendered");
+ assert.throws(()=>s.setView({...f.view,selectedInstanceId:"missing"}),/E_SESSION_SELECTION/);
+ assert.throws(()=>s.setView({...f.view,showCellGrid:true}),/E_SESSION_CELLS/);
+ const cases=[
+  [x=>delete x.geometries[0].modelKey,/E_SESSION_BINDING/],
+  [x=>x.snapshot.instances[1].instanceId=x.snapshot.instances[0].instanceId,/E_SESSION_BINDING/],
+  [x=>x.snapshot.instances[1].modelKey="missing",/E_SESSION_BINDING/],
+  [x=>x.geometries[0].geometry.cellBindings=[{x:0,y:0,z:0},{x:1,y:0,z:0}],/E_SESSION_CELLS/],
+  [x=>x.snapshot.instances=Array.from({length:65},(_,i)=>({...x.snapshot.instances[0],instanceId:"i"+i})),/E_SESSION_SCOPE/],
+  [x=>x.geometries[0].geometry.meshSha256="0".repeat(64),/E_SESSION_DIGEST/],
+  [x=>{const obj=b("v 0 0 0\\nv 1 0 0\\nv 0 1 0\\n".replaceAll("\\n","\n")+"f 1 2 3\n".repeat(10001));
+       x.geometries[0].bytes=obj;x.geometries[0].geometry.meshSha256=sha(obj)},/E_SESSION_OBJ_LIMIT/]
+ ];
+ for(const [mutate,error] of cases){
+  const q=make();mutate(q.request);
+  await assert.rejects(s.loadScene(q.request),error);
+  assert.throws(()=>s.setView(q.view),/E_SESSION_NO_SCENE/);
+ }
+ await s.dispose();
+});
