@@ -299,23 +299,50 @@ def b2b_fragment_cli(argv):
             i=self.instances[self.ns];v=[x-y for x,y in zip(p,self.origin)];return [sum(i['rotation'][j][k]*v[j] for j in range(3))/self.step for k in range(3)]
         def compile(self,e,sp=(),pol=1):
             if not isinstance(e,str):
-                op,l,r=e;return op,self.compile(l,sp+('left',),pol),self.compile(r,sp+('right',),-pol if op=='subtract' else pol)
-            i=self.instances[e];idx=[]
+                op,l,r=e
+                if op not in ('union','intersection','subtract'):raise ValueError('UNSUPPORTED_SCENE_OP')
+                return op,self.compile(l,sp+('left',),pol),self.compile(r,sp+('right',),-pol if op=='subtract' else pol)
+            i=self.instances[e];parts=[]
             for c in PACKAGES[i['package']]['model']['contributions']:
-                f=c['field'];nodes={n['id']:n for n in f['program']['nodes']};n=nodes[f['program']['root']];off=[Q(0)]*3;path=[]
-                def vec(id):
-                    v=nodes[id];return list(map(Q,v['value'] if v['op']=='constant' else f['parameters'][id]))
-                while n['op'] in ('translate','material'):
-                    if n['op']=='translate':off=[a+b for a,b in zip(off,vec(n['offset']))]
-                    path.append('field');n=nodes[n['field']]
-                assert n['op']=='box';h=vec(n['halfSize']);s=Q(i['scale']);t=list(map(Q,i['translation']));R=i['rotation']
-                # Transform all eight corners instead of the prior oracle's extent formula.
-                corners=[tuple(t[a]+s*sum(R[a][b]*(off[b]+h[b]*sign[b]) for b in range(3)) for a in range(3)) for sign in product((-1,1),repeat=3)]
-                l={'lo':tuple(min(p[a] for p in corners) for a in range(3)),'hi':tuple(max(p[a] for p in corners) for a in range(3)),'id':(e,c['id'],n['id'],tuple(path),sp,pol),'owner':(e,c['id'],c['material'],c['priority'])}
-                idx.append(len(self.leaves));self.leaves.append(l)
-            return 'package',idx
+                f=c['field']
+                if f['op']!='program':raise ValueError('UNSUPPORTED_FIELD')
+                nodes={n['id']:n for n in f['program']['nodes']};count=0
+                owner=(e,c['id'],c['material'],c['priority'])
+                def vec(key):
+                    v=nodes[key]
+                    if v['type']!='vec3' or v['op'] not in ('constant','parameter'):raise ValueError('UNSUPPORTED_VECTOR')
+                    x=v['value'] if v['op']=='constant' else f['parameters'][key]
+                    if len(x)!=3:raise ValueError('UNSUPPORTED_VECTOR')
+                    return tuple(map(Q,x))
+                def walk(key,off,path,sign,ancestors):
+                    nonlocal count
+                    if key in ancestors:raise ValueError('CYCLIC_PROGRAM')
+                    n=nodes[key];op=n['op'];stack=ancestors|{key}
+                    if op in ('translate','material'):
+                        if op=='translate':off=tuple(a+b for a,b in zip(off,vec(n['offset'])))
+                        return walk(n['field'],off,path+('field',),sign,stack)
+                    if op in ('union','intersection','subtract'):
+                        return op,walk(n['left'],off,path+('left',),sign,stack),walk(n['right'],off,path+('right',),-sign if op=='subtract' else sign,stack)
+                    if op!='box':raise ValueError('UNSUPPORTED_PRIMITIVE')
+                    count+=1
+                    if count>16:raise ValueError('OCCURRENCE_LIMIT')
+                    h=vec(n['halfSize'])
+                    if not all(v>0 for v in h):raise ValueError('NONPOSITIVE_BOX')
+                    s=Q(i['scale']);t=list(map(Q,i['translation']));R=i['rotation']
+                    corners=[tuple(t[a]+s*sum(R[a][b]*(off[b]+h[b]*bits[b]) for b in range(3)) for a in range(3)) for bits in product((-1,1),repeat=3)]
+                    leaf={'lo':tuple(min(p[a] for p in corners) for a in range(3)),'hi':tuple(max(p[a] for p in corners) for a in range(3)),'id':(e,c['id'],key,path,sp,sign),'owner':owner}
+                    index=len(self.leaves);self.leaves.append(leaf);return 'box',index
+                parts.append((owner,walk(f['program']['root'],(Q(0),)*3,(),pol,set())))
+            return 'package',parts
         def evaluate(self,g,p):
-            if g[0]=='package':return frozenset(self.leaves[i]['owner'] for i in g[1] if all(a<x<b for a,x,b in zip(self.leaves[i]['lo'],p,self.leaves[i]['hi'])))
+            def inside(n):
+                op=n[0]
+                if op=='box':
+                    l=self.leaves[n[1]]
+                    return all(a<x<b for a,x,b in zip(l['lo'],p,l['hi']))
+                l,r=inside(n[1]),inside(n[2])
+                return l or r if op=='union' else l and r if op=='intersection' else l and not r
+            if g[0]=='package':return frozenset(owner for owner,graph in g[1] if inside(graph))
             a=self.evaluate(g[1],p);b=self.evaluate(g[2],p)
             return a|b if g[0]=='union' else (a|b if a and b else frozenset()) if g[0]=='intersection' else a if not b else frozenset()
         def groups(self,n):
