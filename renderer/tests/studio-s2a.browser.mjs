@@ -275,10 +275,13 @@ try{
   await page.waitForFunction(()=>document.querySelector("#op2-status").dataset.state==="OP2_READY");
   assert.equal(await view.inputValue(),"optical-r05");
   assert.match(await page.locator("#op2-status").textContent(),/полная RGB-ошибка/);
+  assert.equal(await page.locator("#op2-labels").isVisible(),true);
+  assert.equal(await page.locator("#op2-label-result").textContent(),"Цвет оригинала");
   await page.locator("#preview").evaluate(c=>{
     window.__g1R05={w:c.width,h:c.height,rgba:c.getContext("2d").getImageData(0,0,c.width,c.height).data};
   });
   await view.selectOption("optical-color");
+  assert.equal(await page.locator("#op2-labels").isVisible(),false);
   assert.equal(await page.locator("#op2-export").isEnabled(),true);
   assert.equal(await page.locator("#metrics").textContent(),op2Baseline);
   assert.equal(await page.locator("#downloads button").count(),4);
@@ -301,6 +304,7 @@ try{
   assert.deepEqual(sourceReturn,{sameSize:true,changed:0,first:null,last:null},"R05 return must reproduce every RGBA pixel");
   console.log("STUDIO_G1_R05_EXACT_RGBA_PASS",JSON.stringify(sourceReturn));
   await view.selectOption("optical-error");assert.ok(await pixelsWithColor(green)>0);
+  assert.equal(await page.locator("#op2-label-result").textContent(),"Карта ошибок");
   assert.equal(await page.locator("#op2-recipe-save").isEnabled(),true);
   await view.selectOption("optical-compare");assert.ok(await pixelsWithColor(green)>0);
   await view.selectOption("original");assert.equal(await page.locator("#metrics").textContent(),op2Baseline);

@@ -487,9 +487,8 @@ export function paintSurfaceComparison(ctx,image,fit,comparison,errorMode=false)
   const panel=Math.floor(w/3),scale=Math.max(1,Math.floor(Math.min((panel-12)/(maxX-minX),(h-56)/(maxY-minY))));
   const baseY=Math.floor((h-28-(maxY-minY)*scale)/2)+28-minY*scale;
   const origins=[0,1,2].map(i=>i*panel+Math.floor((panel-(maxX-minX)*scale)/2)-minX*scale);
-  const titles=["Оригинал R04","Геометрия 1.33",errorMode?"Карта ошибок":"Цвет оригинала"];
-  ctx.imageSmoothingEnabled=false;ctx.font="15px system-ui";ctx.textAlign="center";ctx.textBaseline="alphabetic";ctx.fillStyle="#bed0e0";
-  titles.forEach((s,i)=>ctx.fillText(s,(i+.5)*panel,20));
+  // Captions are DOM text in Studio; the comparison canvas contains only image data.
+  ctx.imageSmoothingEnabled=false;
   for(const row of comparison.rows){
     const {x,y}=row;
     const err=row.status==="UNRESOLVED"?surfaceColors.UNRESOLVED:!row.p?[255,188,107]:!row.o?[102,218,255]:row.color?[159,223,163]:surfaceColors.HIDDEN;

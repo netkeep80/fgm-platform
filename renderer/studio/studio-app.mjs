@@ -755,6 +755,8 @@ function paint() {
   const w=view.width,h=view.height;
   const mode=modeControl.value;
   op2Inspect=null;$("op2-inspect").textContent="";
+  $("op2-labels").hidden=!(op2Fit&&(mode==="optical-r05"||mode==="optical-error"));
+  $("op2-label-result").textContent=mode==="optical-error"?"Карта ошибок":"Цвет оригинала";
   view.dataset.mode=mode;
   view.setAttribute("aria-label",modeControl.selectedOptions[0].textContent);
   $("hint").textContent=hints[mode]+(observation?.sprite.right_half && ["overlay","difference"].includes(mode)
