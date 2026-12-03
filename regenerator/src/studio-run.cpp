@@ -269,6 +269,29 @@ std::string Runner::call(std::string_view input) {
                 bounded(request["paletteIndex"],8191,"E_R04_PALETTE_LENGTH"));
             return reply.dump();
         }
+        if (action=="catalog-visual-page") {
+            require(state_!=State::running && state_!=State::paused,"E_STUDIO_STATE");
+            require(fields(request,{"v","action","map","floor","offset","limit","sourceDigest",
+                                    "visualDigest","frameSlot","tabBits","paletteIndex"}),"E_STUDIO_REQUEST");
+            const auto digest=[&](const char* key) {
+                require(request[key].is_string(),"E_STUDIO_VISUAL_DIGEST");
+                const auto& value=request[key].get_ref<const std::string&>();
+                require(value.size()==64 && std::ranges::all_of(value,[](char c) {
+                    return (c>='0'&&c<='9')||(c>='a'&&c<='f');
+                }),"E_STUDIO_VISUAL_DIGEST");
+                return value;
+            };
+            const auto source=digest("sourceDigest"),visual=digest("visualDigest");
+            auto reply=response();
+            reply["visual"]=catalog_visual_page(identifier(request["map"]),staged_,
+                static_cast<unsigned>(bounded(request["floor"],255,"E_STUDIO_PLACEMENTS_FLOOR")),
+                bounded(request["offset"],400,"E_STUDIO_VISUAL_PAGE"),
+                bounded(request["limit"],32,"E_STUDIO_VISUAL_PAGE"),source,visual,
+                static_cast<unsigned>(bounded(request["frameSlot"],7,"E_R04_ARGUMENTS")),
+                static_cast<unsigned>(bounded(request["tabBits"],32,"E_R04_ARGUMENTS")),
+                bounded(request["paletteIndex"],8191,"E_R04_ARGUMENTS"));
+            return reply.dump();
+        }
         if (action=="catalog-placements") {
             require(state_!=State::running && state_!=State::paused,"E_STUDIO_STATE");
             require(fields(request,{"v","action","map","floor","offset","limit",
