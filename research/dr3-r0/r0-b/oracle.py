@@ -732,7 +732,7 @@ def b2b_fragment_cli(argv):
 
 # B2c.3: bounded serialized-package C1 runner. Intentionally separate from the
 # planar fragment path; single contribution / one placed instance only.
-def b2c_algebraic_cli(argv,c2=False,multi=False):
+def b2c_algebraic_cli(argv,c2=False,multi=False,fragment=False):
     """B2c.1 bounded exact univariate root kernel; no field or renderer."""
     from fractions import Fraction as Q
     from math import gcd,lcm,isqrt
@@ -818,8 +818,8 @@ def b2c_algebraic_cli(argv,c2=False,multi=False):
 
     from itertools import product,combinations,permutations
     import hashlib,json,pathlib
-    def algebraic_trace(row):
-        o=tuple(map(Q,row['o']));d=tuple(map(Q,row['d']));near=Q(row['near']);far=Q(row['far']);assert any(d) and 0<=near<far<=256
+    def algebraic_trace(row,cell=False):
+        o=tuple(map(Q,row['o']));d=tuple(map(Q,row['d']));near=Q(row['near']);far=Q(row['far']);require(any(d) and 0<=near<=far<=256 and (cell or near<far),'RAY_CLIP')
         groups={};witness=[]
         def add(key,p,grad):
             if key in groups:assert groups[key]==(p,grad)
@@ -1085,6 +1085,91 @@ def b2c_algebraic_cli(argv,c2=False,multi=False):
             out.append({'id':row['id'],'status':status,'parts':parts,'selected':None if winner is None else {'instance':winner['instance'],'t':winner['result']['hit']['t'],'c2':winner['c2']}})
         return out
 
+    # B2c.7: independent ray/cell producers; no full-ray trace in this mode.
+    def fragment_cli(m,pkgs):
+        def rk(k):return Root(q=Q(k[1])) if k[0]=='Q' else Root(p=tuple(k[1:4]),ordinal=k[4])
+        def floor(x):return x.numerator//x.denominator
+        def grid_ray(r,i):
+            o,d=[list(map(Q,r[k])) for k in ('o','d')]
+            if i is None:return o,d
+            R=i['rotation'];T=i['translation'];sc=Q(i['scale'])
+            return ([sum(R[a][j]*(o[a]-Q(T[a])) for a in range(3))/sc for j in range(3)],
+                    [sum(R[a][j]*d[a] for a in range(3))/sc for j in range(3)])
+        def cells(r,i,lev):
+            o,d=grid_ray(r,i);n,f=map(Q,(r['near'],r['far']));scale=2**lev
+            o=[a*scale for a in o];d=[b*scale for b in d];cuts={n,f}
+            for a,b in zip(o,d):
+                if not b:continue
+                x,y=sorted((a+b*n,a+b*f))
+                for j in range(floor(x)+1,floor(y)+1):
+                    t=(j-a)/b
+                    if n<t<f:cuts.add(t)
+            cuts=sorted(cuts)
+            def cell(t):return tuple(floor(a+b*t) for a,b in zip(o,d))
+            addresses={cell(t) for t in cuts}|{cell((a+b)/2) for a,b in zip(cuts,cuts[1:])}
+            # Include point-only owning cells on crossings of oppositely oriented axes.
+            require(len(addresses)<=8192,'FRAGMENT_RAY_CELL_LIMIT')
+            for addr in sorted(addresses):
+                lo,hi=n,f
+                for a,b,j in zip(o,d,addr):
+                    if not b:require(j<=a<j+1,'CELL_PARALLEL');continue
+                    l,h=sorted(((j-a)/b,(j+1-a)/b));lo=max(lo,l);hi=min(hi,h)
+                require(lo<=hi,'CELL_CLIP');yield addr,lo,hi,o,d
+        def rank(p):return min((-x[3],x[0],x[1]) for x in p['c2']['visibleMaterialContributorId'])
+        def better(a,b):
+            c=compare(rk(a['t']),rk(b['t']))
+            if c:return a if c<0 else b
+            return a if rank(a)<=rank(b) else b
+        def combine(records):
+            flags=set();hit=None
+            for flags0,h in records:
+                flags.update(flags0)
+                if h is not None:hit=h if hit is None else better(hit,h)
+            return flags,hit
+        def outcome(flags,hit):
+            status='UNSUPPORTED_SINGULAR_BOUNDARY' if 'singular' in flags else 'UNSUPPORTED_RAY_ON_SURFACE' if 'interval' in flags else 'HIT' if hit else 'MISS'
+            return dict(status=status,selected=hit if status=='HIT' else None)
+        out=[]
+        for row in m['rows']:
+            r=row['ray'];scene=m['scenes'][row['scene']];mode=scene['mode'];ins=sorted(scene['instances'],key=lambda x:x['id'])
+            snapshot={'sceneSha256':sha(canon(dict(scene,instances=ins))), 'bindings':[[i['id'],m['packages'][i['package']]['raw_sha256'],sha(canon(pkgs[i['package']]['model'])),sha(canon(i))] for i in ins]}
+            graphs=[(None,*multi_compile(pkgs,scene,scene['expr']))] if mode=='world' else [(i,*multi_compile(pkgs,scene,i['id'])) for i in ins]
+            levels=[]
+            for lev in (0,1,2):
+                payloads=[]
+                for i,shape,occ,owners in graphs:
+                    iid=None if i is None else i['id']
+                    for addr,lo,hi,o,d in cells(r,i,lev):
+                        # Each producer reads the immutable full graph, but traces only its closed cell clip.
+                        res=algebraic_trace(dict(name=row['id'],shape=shape,**dict(r,near=str(lo),far=str(hi))),cell=True)
+                        def owns(p):
+                            t=rk(p['t'])
+                            return all(compare(t.affine(a,b),Root(q=Q(j)))>=0 and compare(t.affine(a,b),Root(q=Q(j+1)))<0 for a,b,j in zip(o,d,addr))
+                        pts=[p for p in res['points'] if owns(p)];flags=set();hits=[]
+                        if any(p['status']=='UNSUPPORTED_SINGULAR_BOUNDARY' for p in pts+res['intervals']):flags.add('singular')
+                        if any(p['status']=='BOUNDARY' for p in res['intervals']):flags.add('interval')
+                        for p in pts:
+                            if p['status']=='BOUNDARY':
+                                c=c2_certificate(p,shape,occ,None,None,None,(mode,snapshot,owners,i))
+                                require(c['fragments'][lev]['address'][4]==list(addr),'FRAGMENT_OWNER')
+                                hits.append(dict(instance=iid,t=p['t'],c2=c))
+                        payloads.append(dict(instance=iid,cell=list(addr),clip=[str(lo),str(hi)],trace=res,owned=[p['t'] for p in pts],flags=sorted(flags),hits=hits))
+                # Serialize and read local records before reducing. Empty group records are explicit.
+                payloads=json.loads(canon(payloads));variants=[]
+                for groups in (1,8,64):
+                    for reverse in (False,True):
+                        buckets=[[] for _ in range(groups)]
+                        for j,p in enumerate(payloads):
+                            h=None
+                            for x in p['hits']:h=x if h is None else better(h,x)
+                            buckets[j%groups].append((p['flags'],h))
+                        if reverse:buckets=[list(reversed(b)) for b in reversed(buckets)]
+                        flags,hit=combine(combine(b) for b in buckets)
+                        variants.append(dict(groups=groups,reverse=reverse,**outcome(flags,hit)))
+                levels.append(dict(level=lev,payloads=payloads,variants=variants))
+            out.append(dict(id=row['id'],levels=levels))
+        return out
+
     def sha(b):return hashlib.sha256(b).hexdigest()
     def canon(x):return json.dumps(x,sort_keys=True,separators=(',',':')).encode()
     require(len(argv)==3,'usage: oracle.py algebraic <inputs> <manifest-sha> <output>')
@@ -1095,6 +1180,9 @@ def b2c_algebraic_cli(argv,c2=False,multi=False):
     pkgs={}
     for k,v in m['packages'].items():
         name=v['file'];require(pathlib.Path(name).name==name,'PACKAGE_PATH');b=(root/name).read_bytes();require(sha(b)==v['raw_sha256'],'PACKAGE_IDENTITY');pkgs[k]=json.loads(b)
+    if fragment:
+        results=fragment_cli(m,pkgs);require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
+        b=canon({'schema':'r0b-f06-fragment-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b);print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
     if multi:
         results=multi_cli(m,pkgs);require([r['id'] for r in results]==ids,'REPLAY_CARDINALITY')
         b=canon({'schema':'r0b-f06-multi-result/1','manifest_sha256':argv[1],'rows':results});out.write_bytes(b);print(json.dumps({'rows':len(results),'sha256':sha(b)}));return 0
@@ -1114,6 +1202,8 @@ def b2c_algebraic_cli(argv,c2=False,multi=False):
 
 if __name__=='__main__':
     import sys
+    if len(sys.argv)>1 and sys.argv[1]=='algebraic-fragment':
+        raise SystemExit(b2c_algebraic_cli(sys.argv[2:],multi=True,fragment=True))
     if len(sys.argv)>1 and sys.argv[1]=='algebraic-multi':
         raise SystemExit(b2c_algebraic_cli(sys.argv[2:],multi=True))
     if len(sys.argv)>1 and sys.argv[1]=='algebraic-c2':
