@@ -688,11 +688,14 @@ async function execute() {
     result=final.result;mesh=nextMesh;observation=visual;
     const eligible=spec.parameters.part==="object"&&!visual.sprite.right_half&&visual.sprite.p_level<=64;
     $("op2-fit").disabled=!eligible;$("op2-recipe-load").disabled=!eligible;
-    op2Binding={source:report.source,tile:report.tile,sourcePartRef:selectedPlacement?.sourcePartRef??null,
-      sourceDigest:selectedPlacement?inspectedMap?.sourceDigest??null:null,frameSlot:spec.parameters.frameSlot,
+    op2Binding={scope:selectedPlacement?"R02_OCCURRENCE":sourceMode==="catalog"?"TYPE_REPRESENTATIVE":"MANUAL_CELL",
+      mapId:sourceMode==="catalog"?inspectedMap.mapId:null,
+      source:report.source,tile:report.tile,sourcePartRef:selectedPlacement?.sourcePartRef??null,
+      sourceDigest:sourceMode==="catalog"?inspectedMap.sourceDigest:null,frameSlot:spec.parameters.frameSlot,
       paletteIndex:spec.parameters.paletteIndex};
     $("op2-status").dataset.state=eligible?"FORM_UNSELECTED":"UNSUPPORTED";
-    $("op2-status").textContent=eligible?"Форма не выбрана. Дерево — ручная сравнительная гипотеза, не распознавание класса.":"OP2 · Нужен полный кадр части «Объект» в допустимом диапазоне P_Level.";
+    $("op2-status").textContent=eligible?"Форма не выбрана. Дерево — ручная сравнительная гипотеза, не распознавание класса. "+
+      (op2Binding.scope==="R02_OCCURRENCE"?"Привязка R02.":"Просмотр отдельной клетки; выберите размещение на карте для привязки R02."):"OP2 · Нужен полный кадр части «Объект» в допустимом диапазоне P_Level.";
     $("metrics").textContent=JSON.stringify({
       runId:started.runId,source:report.source,part:spec.parameters.part,tile:report.tile,
       sourcePartRef:selectedPlacement?.sourcePartRef??null,

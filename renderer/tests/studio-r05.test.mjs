@@ -146,9 +146,11 @@ test("G1 striped panels preserve color arrangement and full OP2a denominator",as
     assert.notDeepEqual(ca.rows[i].color,cb.rows[i].color);
     assert.deepEqual(ca.rows[i].color,ca.rows[i].original);
   }
-  const proof={r05_visual_sha256:"1".repeat(64),model_sha256:"2".repeat(64)};
+  const proof={r05_visual_sha256:"1".repeat(64),model_sha256:"2".repeat(64),report_sha256:"3".repeat(64)};
   const recipe=await surfaceRecipe(fa,a,"model",proof,{tile:[1,1,0]});
   assert.equal(await surfaceRecipe(fa,a,"model",proof,{tile:[1,1,0]}),recipe);
+  assert.notEqual(await surfaceRecipe(fa,a,"model",{...proof,report_sha256:"4".repeat(64)},{tile:[1,1,0]}),recipe);
+  await assert.rejects(surfaceRecipe(fa,a,"model",{...proof,report_sha256:null},{tile:[1,1,0]}),/E_OP2_SOURCE_SHA/);
   assert.notEqual(await surfaceRecipe(fa,a,"model",proof,{tile:[1,2,0]}),recipe);
   const changed={...a,sprite:{...a.sprite,palette_rgb8:a.sprite.palette_rgb8.map(x=>[...x].reverse())}};
   assert.notEqual(await surfaceRecipe(fa,changed,"model",proof,{tile:[1,1,0]}),recipe);

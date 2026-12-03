@@ -467,7 +467,9 @@ export function surfaceComparison(image,fit){
     newError:map.size?newError/map.size:null};
 }
 export async function surfaceRecipe(fit,image,model,proof,binding){
+  if(![proof.report_sha256,proof.r05_visual_sha256,proof.model_sha256].every(x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x)))throw Error("E_OP2_SOURCE_SHA");
   return JSON.stringify({schema:"fgm-op2-observed-surface/1",algorithm:"projected-visible-palette/1",
+    reportSha256:proof.report_sha256,
     modelSha256:await sha256(model),observationSha256:proof.r05_visual_sha256,
     loftSha256:proof.model_sha256,paletteSha256:await sha256(JSON.stringify(image.sprite.palette_rgb8)),
     binding,parameters:fit.params});
