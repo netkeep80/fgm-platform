@@ -461,6 +461,14 @@ try{
       assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"GEOMETRY");
       assert.ok(await canvas.getAttribute("data-revision"));
       const startFrame=await digestFrame();
+      const backend=gallery.locator("#gallery-backend"),summary=gallery.locator("#model-gallery details summary");
+      assert.equal(await backend.inputValue(),"auto");
+      assert.equal(await backend.isVisible(),false);
+      assert.equal(await gallery.locator("#gallery-gpu").count(),0);
+      assert.equal(await gallery.locator("#gallery-tools #gallery-micro").count(),1);
+      const chooseBackend=async(value)=>{
+        await summary.click();await backend.selectOption(value);await summary.click();
+      };
       await canvas.scrollIntoViewIfNeeded();const box=await canvas.boundingBox();
       await change(async()=>{
         await gallery.mouse.move(box.x+box.width*.5,box.y+box.height*.5);await gallery.mouse.down();
@@ -473,7 +481,9 @@ try{
       assert.equal(await canvas.getAttribute("data-zoom"),"100");
       await change(()=>gallery.locator("#gallery-reset").click());
       assert.equal(await canvas.getAttribute("data-zoom"),"1");assert.equal(await digestFrame(),startFrame);
+      await chooseBackend("cpu");
       await change(()=>gallery.locator("#gallery-micro").click());
+      assert.equal(await canvas.getAttribute("data-backend"),"cpu");
       assert.equal(await canvas.getAttribute("data-mode"),"micro");assert.equal(await canvas.getAttribute("data-detail"),"2");
       assert.ok(Number(await canvas.getAttribute("data-micro-pixels"))>0);
       const micro10=await digestFrame();
@@ -618,7 +628,9 @@ try{
         },n,{timeout:60000});
         assert.equal(await gpuCanvas.getAttribute("data-state"),"READY",await gallery.locator("#gallery-detail").textContent());
       };
-      await changeGpu(()=>gallery.locator("#gallery-gpu").click());
+      await chooseBackend("auto");
+      await changeGpu(()=>gallery.locator("#gallery-micro").click());
+      assert.equal(await gpuCanvas.getAttribute("data-mode"),"micro");assert.equal(await gpuCanvas.getAttribute("data-backend"),"webgpu");
       assert.equal(await gpuCanvas.isVisible(),true);assert.equal(await canvas.isVisible(),false);
       assert.equal(await gpuCanvas.getAttribute("data-detail"),"2");assert.equal(await gpuCanvas.getAttribute("data-uniform-bytes"),"64");
       const shot10=await gpuCanvas.screenshot(),ms10=Number(await gpuCanvas.getAttribute("data-ms"));
@@ -637,15 +649,30 @@ try{
       assert.ok(colours>10,"GPU screenshot must contain visible shaded detail: "+colours);
       await changeGpu(()=>gallery.locator("#gallery-1x").click());assert.equal(await gpuCanvas.getAttribute("data-detail"),"0");
       const ms1=Number(await gpuCanvas.getAttribute("data-ms"));
+      const beforeLoss=await frame();
       await gallery.evaluate(()=>globalThis.__r4bGalleryDevice.destroy());
-      await gallery.waitForFunction(()=>document.querySelector("#gallery-gpu-preview").dataset.state==="ERROR");
+      await waitFrame(beforeLoss);
+      assert.equal(await gpuCanvas.getAttribute("data-state"),"ERROR");
       assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
-      assert.match(await gallery.locator("#gallery-detail").textContent(),/устройство потеряно/);
+      assert.equal(await canvas.getAttribute("data-backend"),"cpu");
+      assert.equal(await canvas.getAttribute("data-mode"),"micro");
+      assert.equal(await canvas.getAttribute("data-zoom"),"1");
+      assert.match(await gallery.locator("#gallery-detail").textContent(),/используется CPU/);
+      assert.match(await gallery.locator("#gallery-render-info").textContent(),/устройство потеряно/);
       assert.equal(await gallery.locator("#gallery-export").isDisabled(),true);
+      // An unavailable adapter also falls back without changing the user mode.
+      await gallery.evaluate(()=>{globalThis.__r4bRequestAdapter=GPU.prototype.requestAdapter;GPU.prototype.requestAdapter=async()=>null});
+      try{
+        await change(()=>gallery.locator("#gallery-micro").click());
+        assert.equal(await canvas.getAttribute("data-backend"),"cpu");
+        assert.equal(await canvas.getAttribute("data-zoom"),"1");
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/используется CPU/);
+        assert.equal(await gpuCanvas.isVisible(),false);
+      }finally{await gallery.evaluate(()=>{GPU.prototype.requestAdapter=globalThis.__r4bRequestAdapter;delete globalThis.__r4bRequestAdapter})}
       await change(()=>gallery.locator("#gallery-reset").click());
       assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
       assert.equal(await digestFrame(),startFrame);
-      console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64,ms1,ms10,ms100,deviceLoss:true}));
+      console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64,ms1,ms10,ms100,deviceLoss:true,autoFallback:true,unavailableAdapter:true,singleMode:true}));
 
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
@@ -666,7 +693,7 @@ try{
       await gallery.reload();await waitFrame(0);
       assert.equal(await canvas.getAttribute("data-revision"),"synthetic_r1");
       assert.equal(await gallery.locator("#gallery-micro").isDisabled(),true);
-      assert.equal(await gallery.locator("#gallery-gpu").isDisabled(),true);
+      assert.equal(await gallery.locator("#gallery-render-options").isVisible(),false);
       await gallery.locator("#gallery-directory").setInputFiles(g1Dir);
       await gallery.waitForFunction(()=>["READY","ERROR"].includes(document.querySelector("#gallery-status").dataset.state),null,{timeout:60000});
       assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"READY",await gallery.locator("#gallery-status").textContent());
