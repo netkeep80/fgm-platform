@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -256,4 +256,58 @@ test("R2 A orthographic camera supports cursor-fixed 10x/100x zoom and pan",()=>
   assert.notDeepEqual(initial,frame(yaw+.8,1,[0,0,0]));
   assert.notDeepEqual(initial,frame(yaw,100,pan));
   assert.deepEqual(initial,frame(yaw,1,[0,0,0]));
+});
+
+test("R4a MARS27 micro preview changes true ray depth, preserves macro and source centres",()=>{
+  const shapes=agentShapes(publishedPrototypes[0].prototype),fit={shapes};
+  assert.deepEqual([1,10,100].map(marsMicroLevels),[0,2,3]);
+  let raised=0,lowered=0;
+  for(let i=0;i<8;i++)for(let j=0;j<8;j++){
+    const x=11.375+(i+.5)/4,y=10.875+(j+.5)/4;
+    // Independent centered-coordinate polynomial for all three levels.
+    let h=0;
+    for(let k=0;k<3;k++){
+      const a=(x-11.375)*2**k,b=(y-10.875)*2**k,u=2*(a-Math.floor(a))-1,v=2*(b-Math.floor(b))-1;
+      h+=((Math.floor(a)+Math.floor(b)+k)%2?-1:1)*2**(-4-2*k)*u*(1-u*u)**2*(1-v*v)**2;
+    }
+    const t=30-9.625-h,hit=marsMicroRay(shapes,[x,y,30],[0,0,-1],3);
+    assert.equal(hit.status,"HIT");assert.equal(shapes[hit.owner].id,"upper_plate");assert.ok(hit.t[0]<=t&&t<=hit.t[1]);
+    assert.ok(Math.abs(marsMicroPoint(x,y,3).h-h)<1e-14);
+    raised+=h>0;lowered+=h<0;
+  }
+  assert.equal(raised,32);assert.equal(lowered,32);
+  for(let i=0;i<1280;i++){
+    const u=i%32+.5-16,v=Math.floor(i/32)+.5-20,o=[128,128-u,128-u/2-v],d=[-1,-1,-1];
+    const a=observedRay(shapes,o,d),b=marsMicroRay(shapes,o,d,3);
+    if(a.status==="UNRESOLVED")continue;
+    assert.equal(b.status,a.status,"source pixel "+i);
+    if(a.status==="HIT"){assert.equal(b.owner,a.owner);assert.ok(b.t[0]<=a.t[1]&&a.t[0]<=b.t[1]);}
+  }
+  // A reverse horizontal ray may cross several isolated regions of relief;
+  // the first hit must enter the graph, not the original flat plate.
+  for(let i=0;i<12;i++){
+    const y=10.875+(i+.5)/6,origin=[30,y,9.626],d=[-1,0,0];
+    const hit=marsMicroRay(shapes,origin,d,3);
+    assert.equal(hit.status,"HIT");assert.equal(shapes[hit.owner].id,"upper_plate");
+    const occupied=t=>marsMicroPoint(30-t,y,3).h>.001;
+    assert.equal(occupied(hit.t[0]-1e-8),false);assert.equal(occupied(hit.t[1]+1e-8),true);
+    for(let t=16;t<hit.t[0]-1e-4;t+=1e-4)assert.equal(occupied(t),false);
+  }
+  for(let i=0;i<10;i++){
+    const hit=marsMicroRay(shapes,[6.5,8+i*.5,30],[0,0,-1],3);
+    assert.equal(hit.status,"HIT");assert.equal(shapes[hit.owner].id,"upright");
+  }
+  assert.equal(marsMicroRay(shapes,[18.9375,0,1],[0,1,0],3).status,"UNRESOLVED");
+  assert.equal(marsMicroRay(shapes,[12,12,30],[0,0,0],3).status,"UNSUPPORTED_DOMAIN");
+  assert.equal(marsMicroRay(shapes.slice(0,3),[12,12,30],[0,0,-1],3).status,"UNSUPPORTED_DOMAIN");
+  const p=[.09375,-.09375,1.6875],yaw=Math.PI/4,pitch=1.2;
+  const frame=z=>renderMarsMicro(null,fit,yaw,pitch,z,40,30,p);
+  assert.deepEqual(frame(1).data,renderObservedBuffer(null,fit,yaw,pitch,1,false,40,30,p).data);
+  const a=frame(10),b=frame(100);assert.ok(a.counts.micro>0&&b.counts.micro>0);
+  assert.notDeepEqual(a.data,b.data);assert.deepEqual(frame(100).data,b.data);
+  assert.equal(b.counts.OBSERVED??0,0);
+  const image={sprite:{p_level:0,anchor:[0,0],palette_rgb8:Array.from({length:256},()=>[200,30,40])},indices:new Uint8Array(1280).fill(1)};
+  const colored=renderMarsMicro(image,fit,yaw,pitch,100,40,30,p);
+  assert.ok(colored.counts.sourceBase>0);assert.equal(colored.counts.OBSERVED??0,0);
+  assert.notDeepEqual(colored.data,b.data);
 });

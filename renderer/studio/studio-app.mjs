@@ -1,6 +1,6 @@
 // R02/R03/R04/R05/R06/C05 execute in pinned WASM.
 import { syntheticFixture } from "./synthetic.mjs";
-import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage } from "./r05-view.mjs";
+import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage, paintMarsMicro } from "./r05-view.mjs";
 import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker, verifyCatalogThumbnails, paintCatalogSprite } from "./ufo-catalog.mjs";
 const CORE = "ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const MAX = 4 * 1024 * 1024, CHUNK = 16384;
@@ -2665,18 +2665,40 @@ u6Node("project-apply").addEventListener("click",()=>{
   const select=$("gallery-select"),canvas=$("gallery-preview"),ctx=canvas.getContext("2d");
   const status=$("gallery-status"),rev=$("gallery-revision"),files=$("gallery-directory");
   let entry=null,fit=null,image=null,comparison=null,model=null,folder=null,controller=null,worker=null,epoch=0;
-  let yaw=Math.PI/4,pitch=Math.asin(1/Math.sqrt(3)),zoom=1,pan=[0,0,0],drag=null,mode="3d",queued=false;
+  let yaw=Math.PI/4,pitch=Math.asin(1/Math.sqrt(3)),zoom=1,pan=[0,0,0],drag=null,mode="3d",queued=false,frameEpoch=0;
   for(const item of publishedPrototypes)select.add(new Option(item.label+" · "+item.revisionLabel,item.prototype.revision));
-  function draw(){
+  async function draw(){
     queued=false;if($("model-gallery").hidden||!fit)return;
-    if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
-    else paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,mode==="origin",pan);
+    const token=frameEpoch,detail=$("gallery-detail"),micro=mode==="micro";
+    const cancelled=()=>token!==frameEpoch||$("model-gallery").hidden;
+    detail.hidden=!micro;$("gallery-export").disabled=!model||micro;
+    if(micro){
+      detail.textContent="Эксперимент MARS27: расчёт микрорельефа; прежний кадр до завершения.";
+      canvas.setAttribute("aria-busy","true");
+      let result;
+      try{result=await paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled)}
+      catch(error){
+        if(!cancelled()){
+          canvas.removeAttribute("aria-busy");detail.textContent="Эксперимент не выполнен: "+error.message+" · показан прежний кадр";
+        }
+        return;
+      }
+      if(!result||cancelled())return;
+      canvas.dataset.detail=String(result.levels);canvas.dataset.microPixels=String(result.counts.micro??0);
+      detail.textContent=result.levels===0?"Эксперимент MARS27 · уровень 0/3 · исходный вид R1":
+        "Эксперимент MARS27 · уровень "+result.levels+"/3 · синтезированный рельеф и цвет · неразрешённых лучей: "+(result.counts.UNRESOLVED??0)+" · сравнение/FGM только R1";
+    }else{
+      delete canvas.dataset.detail;delete canvas.dataset.microPixels;
+      if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
+      else paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,mode==="origin",pan);
+    }
+    canvas.removeAttribute("aria-busy");
     $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";canvas.dataset.zoom=String(zoom);
     canvas.dataset.mode=mode;canvas.dataset.revision=entry.prototype.revision;
     canvas.dataset.frame=String(Number(canvas.dataset.frame||0)+1);
     $("gallery-comparison-labels").hidden=mode!=="compare";
   }
-  function schedule(){if(!queued){queued=true;requestAnimationFrame(draw)}}
+  function schedule(){frameEpoch++;if(!queued){queued=true;requestAnimationFrame(draw)}}
   function resetView(){yaw=Math.PI/4;pitch=Math.asin(1/Math.sqrt(3));zoom=1;pan=[0,0,0];mode="3d";schedule()}
   function neutral(){
     image=null;comparison=null;model=null;fit={shapes:agentShapes(entry.prototype)};
@@ -2730,15 +2752,19 @@ u6Node("project-apply").addEventListener("click",()=>{
     finally{localWorker?.terminate();if(token===epoch){worker=null;controller=null}}
   }
   function choose(){entry=publishedPrototypes.find(p=>p.prototype.revision===select.value)||publishedPrototypes[0];if(!entry)return;
-    select.value=entry.prototype.revision;rev.textContent=entry.revisionLabel+" · "+entry.prototype.revision;void bind()}
-  function route(){const on=location.hash==="#models";document.body.dataset.gallery=String(on);$("model-gallery").hidden=!on;if(on){if(!entry)choose();else schedule()}}
+    select.value=entry.prototype.revision;rev.textContent=entry.revisionLabel+" · "+entry.prototype.revision;$("gallery-micro").disabled=entry.prototype.revision!=="mars27_r1";void bind()}
+  function route(){const on=location.hash==="#models";document.body.dataset.gallery=String(on);$("model-gallery").hidden=!on;if(on){if(!entry)choose();else schedule()}else{frameEpoch++;canvas.removeAttribute("aria-busy")}}
   select.addEventListener("change",choose);files.addEventListener("change",()=>{folder=files.files.length?[...files.files]:null;void bind()});
   $("gallery-3d").addEventListener("click",()=>{mode="3d";schedule()});
+  $("gallery-micro").addEventListener("click",()=>{
+    if(!fit||entry.prototype.revision!=="mars27_r1")return;
+    mode="micro";yaw=Math.PI/4;pitch=1.2;zoom=10;pan=[.09375,-.09375,1.6875];schedule();
+  });
   $("gallery-compare").addEventListener("click",()=>{if(image){mode="compare";schedule()}});
   $("gallery-origin").addEventListener("click",()=>{if(image){mode="origin";schedule()}});
   $("gallery-reset").addEventListener("click",resetView);
   $("gallery-export").addEventListener("click",()=>{
-    if(!model)return;
+    if(!model||mode==="micro")return;
     const url=URL.createObjectURL(new Blob([model],{type:"application/json"})),a=document.createElement("a");
     a.href=url;a.download=entry.prototype.revision+".fgm.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),500);
   });
@@ -2746,9 +2772,10 @@ u6Node("project-apply").addEventListener("click",()=>{
   const scale=(f,at=[.5,.5])=>{
     if(!fit)return;
     const next=Math.max(.3,Math.min(100,zoom*f));pan=galleryPan(fit,yaw,pitch,zoom,next,pan,at,at);
-    zoom=next;mode="3d";schedule();
+    zoom=next;if(mode!=="micro")mode="3d";schedule();
   };
   $("gallery-minus").addEventListener("click",()=>scale(.8));$("gallery-plus").addEventListener("click",()=>scale(1.25));
+  $("gallery-1x").addEventListener("click",()=>scale(1/zoom));
   $("gallery-10x").addEventListener("click",()=>scale(10/zoom));$("gallery-100x").addEventListener("click",()=>scale(100/zoom));
   canvas.addEventListener("contextmenu",e=>e.preventDefault());
   canvas.addEventListener("pointerdown",e=>{if(mode==="compare"||!fit)return;drag={x:e.clientX,y:e.clientY,point:point(e),pan:e.shiftKey||e.button===2};canvas.setPointerCapture(e.pointerId)});
