@@ -283,10 +283,31 @@ test("R4a MARS27 micro preview changes true ray depth, preserves macro and sourc
     assert.equal(b.status,a.status,"source pixel "+i);
     if(a.status==="HIT"){assert.equal(b.owner,a.owner);assert.ok(b.t[0]<=a.t[1]&&a.t[0]<=b.t[1]);}
   }
+  // A reverse horizontal ray may cross several isolated regions of relief;
+  // the first hit must enter the graph, not the original flat plate.
+  for(let i=0;i<12;i++){
+    const y=10.875+(i+.5)/6,origin=[30,y,9.626],d=[-1,0,0];
+    const hit=marsMicroRay(shapes,origin,d,3);
+    assert.equal(hit.status,"HIT");assert.equal(shapes[hit.owner].id,"upper_plate");
+    const occupied=t=>marsMicroPoint(30-t,y,3).h>.001;
+    assert.equal(occupied(hit.t[0]-1e-8),false);assert.equal(occupied(hit.t[1]+1e-8),true);
+    for(let t=16;t<hit.t[0]-1e-4;t+=1e-4)assert.equal(occupied(t),false);
+  }
+  for(let i=0;i<10;i++){
+    const hit=marsMicroRay(shapes,[6.5,8+i*.5,30],[0,0,-1],3);
+    assert.equal(hit.status,"HIT");assert.equal(shapes[hit.owner].id,"upright");
+  }
+  assert.equal(marsMicroRay(shapes,[18.9375,0,1],[0,1,0],3).status,"UNRESOLVED");
+  assert.equal(marsMicroRay(shapes,[12,12,30],[0,0,0],3).status,"UNSUPPORTED_DOMAIN");
+  assert.equal(marsMicroRay(shapes.slice(0,3),[12,12,30],[0,0,-1],3).status,"UNSUPPORTED_DOMAIN");
   const p=[.09375,-.09375,1.6875],yaw=Math.PI/4,pitch=1.2;
   const frame=z=>renderMarsMicro(null,fit,yaw,pitch,z,40,30,p);
   assert.deepEqual(frame(1).data,renderObservedBuffer(null,fit,yaw,pitch,1,false,40,30,p).data);
   const a=frame(10),b=frame(100);assert.ok(a.counts.micro>0&&b.counts.micro>0);
   assert.notDeepEqual(a.data,b.data);assert.deepEqual(frame(100).data,b.data);
   assert.equal(b.counts.OBSERVED??0,0);
+  const image={sprite:{p_level:0,anchor:[0,0],palette_rgb8:Array.from({length:256},()=>[200,30,40])},indices:new Uint8Array(1280).fill(1)};
+  const colored=renderMarsMicro(image,fit,yaw,pitch,100,40,30,p);
+  assert.ok(colored.counts.sourceBase>0);assert.equal(colored.counts.OBSERVED??0,0);
+  assert.notDeepEqual(colored.data,b.data);
 });

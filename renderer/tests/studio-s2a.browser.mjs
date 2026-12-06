@@ -475,6 +475,11 @@ try{
       await change(()=>gallery.locator("#gallery-1x").click());assert.equal(await canvas.getAttribute("data-detail"),"0");
       await change(()=>gallery.locator("#gallery-reset").click());
       assert.equal(await canvas.getAttribute("data-mode"),"3d");assert.equal(await digestFrame(),startFrame);
+      const old=await frame();await gallery.locator("#gallery-micro").click();
+      await gallery.waitForFunction(()=>document.querySelector("#gallery-preview").getAttribute("aria-busy")==="true");
+      await gallery.locator("#gallery-reset").click();await waitFrame(old);
+      assert.equal(await canvas.getAttribute("data-mode"),"3d");
+      assert.equal(await canvas.getAttribute("aria-busy"),null);assert.equal(await digestFrame(),startFrame);
       console.log("STUDIO_R4A_MICRO_PREVIEW_PASS");
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.

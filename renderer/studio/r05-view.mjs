@@ -705,13 +705,22 @@ function makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval
     const H=bound(n);
     if(!n||index<0)return ordinary;
     const others=shapes.map((_,i)=>i).filter(i=>i!==index);
+    const traceOthers=intervalTracer(others.map(i=>shapes[i]),d);
+    const slope=amplitudes.slice(0,n).reduce((a,b,k)=>a+b*2**k,0);
+    const downward=d[2]<-slope*(2*Math.abs(d[0])+4*Math.abs(d[1]));
     return o=>{
       const patch=boxRange(o,d,[X,Y,Z-H],[X+2,Y+2,Z+H]);
       if(!patch)return ordinary(o);
-      const baseline=ordinary(o);
-      if(baseline.status==="HIT"&&baseline.t[1]<patch[0])return baseline;
-      const a=upper(shapes,o,d,n,index),b=firstInterval(shapes,o.map(exact),d,others);
-      if(a.status==="UNRESOLVED"||b.status==="UNRESOLVED")return UNKNOWN;
+      if(!downward){
+        const baseline=ordinary(o);
+        if(baseline.status==="HIT"&&baseline.t[1]<patch[0])return baseline;
+      }
+      const a=upper(shapes,o,d,n,index),other=traceOthers(o);
+      const b=other.status==="HIT"?{...other,owner:others[other.owner]}:other;
+      if(a.status==="UNRESOLVED"||b.status==="UNRESOLVED"){
+        const baseline=ordinary(o);
+        return baseline.status==="HIT"&&baseline.t[1]<patch[0]?baseline:UNKNOWN;
+      }
       if(a.status==="MISS")return b;if(b.status==="MISS")return a;
       if(a.t[1]<b.t[0])return a;if(b.t[1]<a.t[0])return b;
       return UNKNOWN;
@@ -721,12 +730,33 @@ function makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval
 }
 const microKernel=makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval,intervalTracer,UNKNOWN,MISS});
 export const marsMicroPoint=microKernel.point;
-export const marsMicroRay=(shapes,o,d,levels)=>microKernel.tracer(shapes,d,levels)(o);
+// Fixed experimental profile; the patch and source-visibility proof do not
+// apply to arbitrary prototypes with a similarly named contribution.
+function marsMicroEligible(shapes){
+  const profile=[
+    ["lower_plate","sphere",[12.1875,12.0625,1],6.75,1],
+    ["upper_plate","sphere",[12.375,11.875,6.875],6.75,2.75],
+    ["upright","box",[6.5,10.75,12.875],[.75,4.25,8.75]],
+    ["stem","box",[12.3125,12,3.0625],[1.25,1.25,1.3125]]
+  ];
+  return Array.isArray(shapes)&&shapes.length===4&&profile.every(([id,kind,center,size,clip])=>{
+    const s=shapes.find(q=>q.id===id);
+    return s?.kind===kind&&JSON.stringify(s.center)===JSON.stringify(center)&&
+      (kind==="sphere"?s.radius===size&&s.clip===clip:JSON.stringify(s.half)===JSON.stringify(size));
+  });
+}
+export function marsMicroRay(shapes,o,d,levels){
+  if(!marsMicroEligible(shapes)||!Number.isInteger(levels)||levels<0||levels>3||
+    o?.length!==3||d?.length!==3||![...o,...d].every(v=>Number.isFinite(v)&&Math.abs(v)<=512)||
+    !d.some(v=>Math.abs(v)>=2**-10)||d.some(v=>v!==0&&Math.abs(v)<2**-100))return {status:"UNSUPPORTED_DOMAIN"};
+  return microKernel.tracer(shapes,d,levels)(o);
+}
 // Conservative geometric residual at reference raster 280×210; extent ≥32.
 export function marsMicroLevels(zoom){
   const a=[1/16,1/64,1/256];for(let n=0;n<3;n++)if(.287*a.slice(n).reduce((s,v)=>s+v,0)*210*.82*zoom/32<=.25)return n;return 3;
 }
 function marsMicroFrame(image,fit,yaw,pitch,zoom,w,h,pan){
+  if(!marsMicroEligible(fit.shapes))throw Error("E_MARS_MICRO_PROFILE");
   const levels=marsMicroLevels(zoom),camera=surfaceCamera(fit,yaw,pitch,zoom,w,h,pan);
   const trace=microKernel.tracer(fit.shapes,camera(0,0).d,levels),data=new Uint8ClampedArray(w*h*4),counts={};
   const at=(x,y)=>{
