@@ -606,7 +606,6 @@ export function paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,provenance=fal
 function makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval,intervalTracer,UNKNOWN,MISS}){
   const X=11.375,Y=10.875,Z=9.625,amplitudes=[1/16,1/64,1/256],colors=[8,2,.5];
   const B=t=>16*t*t*(1-t)*(1-t),B1=t=>32*t*(1-t)*(1-2*t);
-  const mid=a=>(a[0]+a[1])/2;
   const bound=n=>amplitudes.slice(0,n).reduce((a,b)=>a+b,0);
   function point(x,y,n){
     let h=0,hx=0,hy=0,c=0;
@@ -643,7 +642,7 @@ function makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval
   }
   // Forward ray interval conservatively containing every point in a closed box.
   function boxRange(o,d,lo,hi){
-    let l=0,h=1024;
+    let l=0,h=Infinity;
     for(let k=0;k<3;k++){
       if(d[k]===0){if(o[k]<lo[k]||o[k]>hi[k])return null;continue}
       const a=div(sub(exact(lo[k]),exact(o[k])),exact(d[k])),b=div(sub(exact(hi[k]),exact(o[k])),exact(d[k]));
@@ -674,7 +673,7 @@ function makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval
     // Monotone downward graph: a numerical estimate is only a proposal.
     // Accept only after strict interval signs and sphere/lower containment.
     const slope=amplitudes.slice(0,n).reduce((a,b,k)=>a+b*2**k,0);
-    if(d[2]<-slope*(6*Math.abs(d[0])+4*Math.abs(d[1]))&&o[2]>Z+H){
+    if(d[2]<-slope*(2*Math.abs(d[0])+4*Math.abs(d[1]))&&o[2]>Z+H){
       let t=(Z-o[2])/d[2];
       for(let i=0;i<8;i++){
         const p=o.map((v,j)=>v+d[j]*t),g=point(p[0],p[1],n);
@@ -723,30 +722,67 @@ function makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval
 const microKernel=makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval,intervalTracer,UNKNOWN,MISS});
 export const marsMicroPoint=microKernel.point;
 export const marsMicroRay=(shapes,o,d,levels)=>microKernel.tracer(shapes,d,levels)(o);
-export function marsMicroLevels(zoom){return zoom<3?0:zoom<30?2:3}
-export function renderMarsMicro(image,fit,yaw,pitch,zoom,w=112,h=84,pan=[0,0,0]){
+// Conservative geometric residual at reference raster 280×210; extent ≥32.
+export function marsMicroLevels(zoom){
+  const a=[1/16,1/64,1/256];for(let n=0;n<3;n++)if(.287*a.slice(n).reduce((s,v)=>s+v,0)*210*.82*zoom/32<=.25)return n;return 3;
+}
+function marsMicroFrame(image,fit,yaw,pitch,zoom,w,h,pan){
   const levels=marsMicroLevels(zoom),camera=surfaceCamera(fit,yaw,pitch,zoom,w,h,pan);
-  if(!levels)return {...renderObservedBuffer(image,fit,yaw,pitch,zoom,false,w,h,pan),levels};
   const trace=microKernel.tracer(fit.shapes,camera(0,0).d,levels),data=new Uint8ClampedArray(w*h*4),counts={};
   const at=(x,y)=>{
     const hit=trace(camera(x,y).o);
     if(hit.status!=="HIT")return {status:hit.status};
-    const s=fit.shapes[hit.owner],p=hit.p.map(v=>(v[0]+v[1])/2),g=hit.micro?microKernel.point(p[0],p[1],levels):{hx:0,hy:0,c:0};
+    const s=fit.shapes[hit.owner],p=hit.p.map(v=>(v[0]+v[1])/2);
+    const patch=hit.micro&&hit.p[0][0]>11.375&&hit.p[0][1]<13.375&&hit.p[1][0]>10.875&&hit.p[1][1]<12.875;
+    const g=hit.micro?microKernel.point(p[0],p[1],levels):{hx:0,hy:0,c:0};
     let n=hit.micro?[-g.hx,-g.hy,1]:hit.axis!==undefined?[0,1,2].map(i=>i===hit.axis?hit.sign:0):p.map((v,i)=>v-s.center[i]);
     const len=Math.hypot(...n);n=n.map(v=>v/len);
     const light=.42+.58*Math.max(0,.35*n[0]+.4*n[1]+.85*n[2]);
-    const base=fit.palette?.[s.material]??[160,183,205];
-    return {status:"SYNTHESIZED",owner:hit.owner,micro:!!hit.micro,rgb:base.map(v=>Math.max(0,Math.min(255,Math.round(v*light+g.c))))};
+    let base=fit.palette?.[s.material]??[160,183,205],source=false;
+    // The top patch is source-facing: |hx|+|hy|≤.65625<1.
+    // Other three bodies cannot occlude it along +(1,1,1) by x/z bounds.
+    // A unique source pixel supplies only a base colour, never observed detail.
+    if(image&&patch){
+      const u=add(exact(16),sub(hit.p[0],hit.p[1])),v=add(exact(20),sub(mul(add(hit.p[0],hit.p[1]),exact(.5)),hit.p[2]));
+      const a=Math.floor(u[0]),b=Math.floor(v[0]);
+      if(a===Math.floor(u[1])&&b===Math.floor(v[1])){
+        const q=paletteAt(image,a,b);if(q.status==="OBSERVED"){base=q.rgb;source=true}
+      }
+    }
+    const shade=source?Math.max(.7,Math.min(1.3,light/(.42+.58*.85))):light;
+    return {status:"SYNTHESIZED",owner:hit.owner,micro:!!patch,sourceBase:source,rgb:base.map(v=>Math.max(0,Math.min(255,Math.round(v*shade+g.c))))};
   };
-  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-    const v=at(x,y);counts[v.status]=(counts[v.status]??0)+1;
-    if(v.micro)counts.micro=(counts.micro??0)+1;
-    data.set([...(v.rgb??surfaceColors[v.status]??surfaceColors.UNRESOLVED),255],4*(y*w+x));
+  let y=0;
+  function row(){
+    if(y>=h)return false;
+    for(let x=0;x<w;x++){
+      const v=at(x,y);counts[v.status]=(counts[v.status]??0)+1;
+      if(v.micro)counts.micro=(counts.micro??0)+1;
+      if(v.sourceBase)counts.sourceBase=(counts.sourceBase??0)+1;
+      data.set([...(v.rgb??surfaceColors[v.status]??surfaceColors.UNRESOLVED),255],4*(y*w+x));
+    }
+    y++;return y<h;
   }
-  return {data,counts,at,width:w,height:h,levels};
+  return {data,counts,at,width:w,height:h,levels,row};
 }
-export function paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan){
-  const r=renderMarsMicro(image,fit,yaw,pitch,zoom,112,84,pan),c=document.createElement("canvas");c.width=r.width;c.height=r.height;
+export function renderMarsMicro(image,fit,yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
+  if(!marsMicroLevels(zoom))return {...renderObservedBuffer(image,fit,yaw,pitch,zoom,false,w,h,pan),levels:0};
+  const r=marsMicroFrame(image,fit,yaw,pitch,zoom,w,h,pan);while(r.row()){}return r;
+}
+export async function paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled){
+  let r;
+  if(!marsMicroLevels(zoom))r=renderMarsMicro(image,fit,yaw,pitch,zoom,280,210,pan);
+  else{
+    r=marsMicroFrame(image,fit,yaw,pitch,zoom,280,210,pan);
+    let more=true;
+    while(more){
+      const start=performance.now();
+      do{if(cancelled())return null;more=r.row()}while(more&&performance.now()-start<12);
+      if(more)await new Promise(requestAnimationFrame);
+    }
+  }
+  if(cancelled())return null;
+  const c=document.createElement("canvas");c.width=r.width;c.height=r.height;
   const rc=c.getContext("2d"),im=rc.createImageData(r.width,r.height);im.data.set(r.data);rc.putImageData(im,0,0);
   ctx.imageSmoothingEnabled=false;ctx.drawImage(c,0,0,ctx.canvas.width,ctx.canvas.height);return r;
 }

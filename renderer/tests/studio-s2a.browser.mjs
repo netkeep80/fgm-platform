@@ -465,6 +465,17 @@ try{
       assert.equal(await canvas.getAttribute("data-zoom"),"100");
       await change(()=>gallery.locator("#gallery-reset").click());
       assert.equal(await canvas.getAttribute("data-zoom"),"1");assert.equal(await digestFrame(),startFrame);
+      await change(()=>gallery.locator("#gallery-micro").click());
+      assert.equal(await canvas.getAttribute("data-mode"),"micro");assert.equal(await canvas.getAttribute("data-detail"),"2");
+      assert.ok(Number(await canvas.getAttribute("data-micro-pixels"))>0);
+      const micro10=await digestFrame();
+      await change(()=>gallery.locator("#gallery-100x").click());
+      assert.equal(await canvas.getAttribute("data-detail"),"3");assert.ok(Number(await canvas.getAttribute("data-micro-pixels"))>0);
+      assert.notEqual(await digestFrame(),micro10);
+      await change(()=>gallery.locator("#gallery-1x").click());assert.equal(await canvas.getAttribute("data-detail"),"0");
+      await change(()=>gallery.locator("#gallery-reset").click());
+      assert.equal(await canvas.getAttribute("data-mode"),"3d");assert.equal(await digestFrame(),startFrame);
+      console.log("STUDIO_R4A_MICRO_PREVIEW_PASS");
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
       const nativeReport=JSON.parse(await g1Save(g1Page,'#downloads button:text-is("report.json")'));
@@ -483,6 +494,7 @@ try{
         body:module.replace(pattern,()=> "export const publishedPrototypes = "+JSON.stringify([entry])+";")}));
       await gallery.reload();await waitFrame(0);
       assert.equal(await canvas.getAttribute("data-revision"),"synthetic_r1");
+      assert.equal(await gallery.locator("#gallery-micro").isDisabled(),true);
       await gallery.locator("#gallery-directory").setInputFiles(g1Dir);
       await gallery.waitForFunction(()=>["READY","ERROR"].includes(document.querySelector("#gallery-status").dataset.state),null,{timeout:60000});
       assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"READY",await gallery.locator("#gallery-status").textContent());
