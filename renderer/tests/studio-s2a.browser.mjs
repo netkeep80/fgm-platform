@@ -45,8 +45,10 @@ try{
     const evidence=await canary.evaluate(async()=>{
       const canvas=document.createElement("canvas");
       canvas.width=64;canvas.height=64;
-      Object.assign(canvas.style,{position:"fixed",top:"0",left:"0",width:"64px",height:"64px",zIndex:"2147483647"});
+      Object.assign(canvas.style,{position:"fixed",top:"0",left:"0",width:"64px",height:"64px",minWidth:"64px",maxWidth:"64px",minHeight:"64px",maxHeight:"64px",boxSizing:"border-box",padding:"0",border:"0",zIndex:"2147483647"});
       canvas.id="presentation-canary";document.body.appendChild(canvas);
+      const bounds=canvas.getBoundingClientRect();
+      if(bounds.width!==64||bounds.height!==64)throw Error("E_STUDIO_PRESENTATION_BOUNDS "+bounds.width+"×"+bounds.height);
       const adapter=await navigator.gpu?.requestAdapter();
       if(!adapter)throw Error("E_STUDIO_PRESENTATION_ADAPTER");
       const device=await adapter.requestDevice(),context=canvas.getContext("webgpu");
@@ -75,7 +77,10 @@ try{
       bitmap.close();return {width:c.width,height:c.height,red,total:data.length/4};
     },Array.from(png));
     assert.equal(evidence.loss,"","E_STUDIO_PRESENTATION_LOSS");
-    assert.ok(pixels.red>=pixels.total*.99,"E_STUDIO_PRESENTATION_CAPTURE "+JSON.stringify(pixels));
+    assert.equal(pixels.width,64,"E_STUDIO_PRESENTATION_WIDTH");
+    assert.equal(pixels.height,64,"E_STUDIO_PRESENTATION_HEIGHT");
+    assert.equal(pixels.total,4096,"E_STUDIO_PRESENTATION_PIXEL_COUNT");
+    assert.equal(pixels.red,4096,"E_STUDIO_PRESENTATION_CAPTURE "+JSON.stringify(pixels));
     console.log("STUDIO_WEBGPU_PRESENTATION_CANARY_PASS",JSON.stringify({presentation,evidence,pixels}));
   }finally{await canary.evaluate(async()=>{
     const s=globalThis.__presentationCanary;if(!s)return;
