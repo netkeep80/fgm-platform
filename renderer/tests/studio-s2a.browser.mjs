@@ -495,7 +495,8 @@ try{
       assert.equal(candidate.format,"fgm-package/1");assert.equal(candidate.model.contributions.length,2);
       const altered=Buffer.from(pal);altered[4*774+17*3]^=1;
       await writeFile(join(g1Dir,"GEODATA/PALETTES.DAT"),altered);
-      await gallery.locator("#gallery-directory").setInputFiles([]);await gallery.locator("#gallery-directory").setInputFiles(g1Dir);
+      await gallery.locator("#gallery-directory").evaluate(input=>{input.value=""});
+      await gallery.locator("#gallery-directory").setInputFiles(g1Dir);
       await gallery.waitForFunction(()=>document.querySelector("#gallery-status").dataset.state==="ERROR",null,{timeout:60000});
       assert.equal(await gallery.locator("#gallery-compare").isDisabled(),true);
       assert.equal(await gallery.locator("#gallery-export").isDisabled(),true);
