@@ -481,6 +481,87 @@ try{
       assert.equal(await canvas.getAttribute("data-mode"),"3d");
       assert.equal(await canvas.getAttribute("aria-busy"),null);assert.equal(await digestFrame(),startFrame);
       console.log("STUDIO_R4A_MICRO_PREVIEW_PASS");
+      // R4b.1 isolated compute research: same fixed profile, no production ABI.
+      const gpuMicro=await gallery.evaluate(async(shader)=>{
+        const {agentShapes,publishedPrototypes,marsMicroRay,marsMicroPoint}=await import("/r05-view.mjs");
+        const shapes=agentShapes(publishedPrototypes[0].prototype),owners=["lower_plate","upper_plate","upright","stem"];
+        const adapter=await navigator.gpu?.requestAdapter();if(!adapter)throw Error("R4B_NO_WEBGPU_ADAPTER");
+        const info=Object.fromEntries(["vendor","architecture","device","description","isFallbackAdapter"].map(k=>[k,adapter.info[k]]));
+        const device=await adapter.requestDevice();
+        try{
+          const module=device.createShaderModule({code:shader}),compilation=await module.getCompilationInfo();
+          const errors=compilation.messages.filter(m=>m.type==="error");
+          if(errors.length)throw Error(errors.map(m=>m.lineNum+": "+m.message).join("\n"));
+          const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"main"}});
+          const cases=[];
+          const add=(kind,o,d,n=3)=>cases.push({kind,o:o.map(Math.fround),d:d.map(Math.fround),n});
+          for(let y=0;y<40;y++)for(let x=0;x<32;x++){
+            const u=x+.5-16,v=y+.5-20;add("source",[32,32-u,32-u/2-v],[-1,-1,-1]);
+          }
+          for(let i=0;i<8;i++)for(let j=0;j<8;j++)add("vertical",[11.375+(i+.5)/4,10.875+(j+.5)/4,30],[0,0,-1]);
+          for(let i=0;i<6;i++)for(let j=0;j<6;j++)add("oblique",[11.375+(i+.5)/3-4,10.875+(j+.5)/3-2,29.625],[.2,.1,-1]);
+          for(let i=0;i<12;i++){
+            const y=10.875+(i+.5)/6;
+            add("horizontal",[0,y,9.626],[1,0,0]);add("reverse",[30,y,9.626],[-1,0,0]);
+            add("underside",[8+i*.75,12,-5],[0,0,1]);
+          }
+          for(let i=0;i<10;i++){add("miss",[35+i,0,30],[0,0,-1]);add("occlusion",[6.5,8+i*.5,30],[0,0,-1]);}
+          add("tangent",[18.9375,0,1],[0,1,0]);
+          for(const n of [0,1,2])for(let i=0;i<8;i++)add("lod",[11.375+(i+.3)/4,11.16,30],[0,0,-1],n);
+          async function run(list,repeats){
+            const values=new Float32Array(list.flatMap(q=>[...q.o,q.n,...q.d,0])),count=list.length,bytes=count*48;
+            const src=device.createBuffer({size:values.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+            const dst=device.createBuffer({size:bytes,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC});
+            const read=device.createBuffer({size:bytes,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+            try{
+              device.queue.writeBuffer(src,0,values);
+              const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:src}},{binding:1,resource:{buffer:dst}}]});
+              let out,times=[];
+              for(let i=0;i<repeats;i++){
+                const start=performance.now(),enc=device.createCommandEncoder(),pass=enc.beginComputePass();
+                pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();
+                enc.copyBufferToBuffer(dst,0,read,0,bytes);device.queue.submit([enc.finish()]);
+                await read.mapAsync(GPUMapMode.READ);out=new Float32Array(read.getMappedRange().slice(0));read.unmap();
+                times.push(performance.now()-start);
+              }
+              return {out,times};
+            }finally{read.destroy();dst.destroy();src.destroy();}
+          }
+          const result=await run(cases,2),counts={},failures=[];let maxDepth=0,maxNormal=0;
+          for(let i=0;i<cases.length;i++){
+            const q=cases[i],r=marsMicroRay(shapes,q.o,q.d,q.n),v=result.out.subarray(i*12,i*12+12),status=["MISS","HIT","UNRESOLVED"][v[2]];
+            const key=q.kind+"/"+status;counts[key]=(counts[key]??0)+1;
+            // Deliberately partial domain; no unsupported source/descending test.
+            if(status==="UNRESOLVED"){
+              if(!["horizontal","reverse","underside","tangent"].includes(q.kind))failures.push({i,kind:q.kind,status,ref:r.status});
+              continue;
+            }
+            if(r.status!==status){failures.push({i,kind:q.kind,status,ref:r.status});continue;}
+            if(status==="HIT"){
+              const delta=Math.max(0,r.t[0]-v[0],v[0]-r.t[1]);maxDepth=Math.max(maxDepth,delta);
+              if(delta>2e-4||owners[v[1]]!==shapes[r.owner].id)failures.push({i,kind:q.kind,depth:v[0],ref:r.t,owner:owners[v[1]],refOwner:shapes[r.owner].id});
+              const err=Math.abs(Math.hypot(...v.subarray(4,7))-1);maxNormal=Math.max(maxNormal,err);
+              if(!Number.isFinite(err)||err>1e-4||!Array.from(v).every(Number.isFinite))failures.push({i,kind:q.kind,normal:Array.from(v)});
+              if(q.kind==="vertical"){
+                const g=marsMicroPoint(q.o[0],q.o[1],q.n),l=Math.hypot(g.hx,g.hy,1);
+                const e=Math.max(Math.abs(v[4]+g.hx/l),Math.abs(v[5]+g.hy/l),Math.abs(v[6]-1/l));
+                if(e>2e-4)failures.push({i,kind:q.kind,normalError:e});
+              }
+            }
+          }
+          const grid=[];
+          for(let y=0;y<210;y++)for(let x=0;x<280;x++)grid.push({o:[12.375+(x+.5-140)*.002,11.875+(y+.5-105)*.002,30],d:[0,0,-1],n:3});
+          const bench=await run(grid,8);let hitCount=0,checksum=0;
+          for(let i=0;i<grid.length;i++){if(bench.out[i*12+2]===1)hitCount++;checksum+=bench.out[i*12+8];}
+          return {info,counts,failures,maxDepth,maxNormal,benchmark:{rays:grid.length,hitCount,checksum,times:bench.times}};
+        }finally{device.destroy();}
+      },"// Fixed MARS27 research kernel. f32 preview, not interval certificate.\nstruct Ray { o: vec4f, d: vec4f }\nstruct Result { hit: vec4f, normal: vec4f, color: vec4f }\nstruct Span { lo: f32, hi: f32, face: vec3f, state: u32 }\n@group(0) @binding(0) var<storage,read> rays: array<Ray>;\n@group(0) @binding(1) var<storage,read_write> results: array<Result>;\nconst Z: f32 = 9.625;\nconst EPS: f32 = 0.00004;\nconst MAXT: f32 = 64.0;\nfn bump(t: f32) -> f32 { return 16.0*t*t*(1.0-t)*(1.0-t); }\nfn deriv(t: f32) -> f32 { return 32.0*t*(1.0-t)*(1.0-2.0*t); }\nfn micro(p: vec2f, n: u32) -> vec4f {\n  let q=p-vec2f(11.375,10.875);\n  if any(q<=vec2f(0)) || any(q>=vec2f(2)) { return vec4f(0); }\n  var acc=vec4f(0);\n  for(var k=0u;k<n;k++){\n    let s=f32(1u<<k); let a=q*s; let i=floor(a); let uv=a-i;\n    let u=uv.x; let v=uv.y; let b=bump(u); let c=bump(v);\n    let sg=select(1.0,-1.0,((u32(i.x+i.y)+k)&1u)==1u);\n    let A=0.0625/(s*s); let C=8.0/(s*s);\n    acc+=sg*vec4f(A*b*(2*u-1)*c,A*s*(deriv(u)*(2*u-1)+2*b)*c,A*s*b*(2*u-1)*deriv(v),C*b*c*(2*v-1));\n  }\n  return acc;\n}\nfn miss()->Span {return Span(1,0,vec3f(0),0u);}\nfn range_box(o:vec3f,d:vec3f,lo:vec3f,hi:vec3f)->Span{\n  var r=Span(0,MAXT,vec3f(0),1u);\n  for(var k=0u;k<3u;k++){\n    if abs(d[k])<1e-12 {\n      if o[k]<lo[k] || o[k]>hi[k] {return miss();}\n      if abs(o[k]-lo[k])<=EPS || abs(o[k]-hi[k])<=EPS {r.state=2u;}\n    } else {\n      let a=(lo[k]-o[k])/d[k];let b=(hi[k]-o[k])/d[k];let t=min(a,b);\n      if t>r.lo {r.lo=t;r.face=vec3f(0);r.face[k]=-sign(d[k]);}\n      r.hi=min(r.hi,max(a,b));\n      if r.hi<r.lo-EPS{return miss();}\n    }\n  }\n  if r.hi-r.lo<=EPS || r.lo<=EPS {r.state=2u;}\n  return r;\n}\nfn ball(o:vec3f,d:vec3f,c:vec3f)->Span{\n  let q=o-c; let a=dot(d,d); let mid=-dot(q,d)/a;\n  let closest=q+mid*d; let r2=45.5625-dot(closest,closest);\n  if r2 < -EPS{return miss();}\n  let h=sqrt(max(r2,0.0)/a);let l=max(0.0,mid-h);let u=min(MAXT,mid+h);\n  if u<l-EPS{return miss();}\n  return Span(l,u,normalize(q+l*d),select(1u,2u,r2<=EPS || l<=EPS || u-l<=EPS));\n}\nfn cut(r0:Span,o:vec3f,d:vec3f,zlo:f32,zhi:f32)->Span{\n  var r=r0;if r.state==0u{return r;}\n  if abs(d.z)<1e-12 {if o.z<zlo-EPS || o.z>zhi+EPS{return miss();} if abs(o.z-zlo)<=EPS || abs(o.z-zhi)<=EPS{r.state=2u;}return r;}\n  let a=(zlo-o.z)/d.z;let b=(zhi-o.z)/d.z;let t=min(a,b);\n  if t>r.lo {r.lo=t;r.face=vec3f(0,0,-sign(d.z));}\n  r.hi=min(r.hi,max(a,b));\n  if r.hi<r.lo-EPS{return miss();}\n  if r.hi-r.lo<=EPS || r.lo<=EPS{r.state=2u;}\n  return r;\n}\nfn top(o:vec3f,d:vec3f,t:f32,n:u32)->f32{let p=o+d*t;return p.z-Z-micro(p.xy,n).x;}\nfn upper(o:vec3f,d:vec3f,n:u32)->Span{\n  let s=ball(o,d,vec3f(12.375,11.875,6.875));\n  if n==0u{return cut(s,o,d,4.125,Z);}\n  var H=0.0;var slope=0.0;\n  for(var k=0u;k<n;k++){let scale=f32(1u<<k);H+=0.0625/(scale*scale);slope+=0.0625/scale;}\n  let patchSpan=range_box(o,d,vec3f(11.375,10.875,Z-H),vec3f(13.375,12.875,Z+H));\n  if patchSpan.state==0u{return cut(s,o,d,4.125,Z);}\n  // Only monotone descending graph crossings. Other possible patch\n  // intersections are left unresolved for a CPU fallback.\n  if d.z>=-slope*(2*abs(d.x)+4*abs(d.y)) {\n    let baseline=cut(s,o,d,4.125,Z);\n    if baseline.state==1u && baseline.lo<patchSpan.lo-EPS {return baseline;}\n    let earliest=select(patchSpan.lo,min(baseline.lo,patchSpan.lo),baseline.state!=0u);\n    return Span(earliest,patchSpan.hi,vec3f(0),2u);\n  }\n  var r=cut(s,o,d,4.125,Z+H);\n  if r.state!=1u{return r;}\n  if top(o,d,r.lo,n)<-EPS {return r;}\n  if top(o,d,r.hi,n)>EPS{return miss();}\n  var a=r.lo;var b=r.hi;\n  for(var i=0u;i<28u;i++){let m=(a+b)*0.5;if top(o,d,m,n)>0.0{a=m;}else{b=m;}}\n  r.lo=(a+b)*0.5;\n  if r.hi-r.lo<=EPS {r.state=2u;return r;}\n  let h=micro((o+d*r.lo).xy,n);r.face=normalize(vec3f(-h.y,-h.z,1));\n  return r;\n}\n@compute @workgroup_size(64)\nfn main(@builtin(global_invocation_id) id: vec3u){\n  let i=id.x;if i>=arrayLength(&rays){return;}\n  let ray=rays[i];let o=ray.o.xyz;let d=ray.d.xyz;let n=u32(ray.o.w);\n  if dot(d,d)<1e-12 || n>3u {results[i]=Result(vec4f(0,-1,2,0),vec4f(0),vec4f(0));return;}\n  let a=cut(ball(o,d,vec3f(12.1875,12.0625,1)),o,d,0,2);\n  let b=upper(o,d,n);\n  let c=range_box(o,d,vec3f(5.75,6.5,4.125),vec3f(7.25,15,21.625));\n  let e=range_box(o,d,vec3f(11.0625,10.75,1.75),vec3f(13.5625,13.25,4.375));\n  let spans=array<Span,4>(a,b,c,e);\n  var best=MAXT+1;var owner=-1;var normal=vec3f(0);var uncertain=MAXT+1;\n  for(var k=0u;k<4u;k++){\n    let s=spans[k];\n    if s.state==2u {uncertain=min(uncertain,s.lo);}\n    if s.state==1u {\n      if abs(s.lo-best)<=EPS {uncertain=min(uncertain,s.lo);}\n      if s.lo<best {best=s.lo;owner=i32(k);normal=s.face;}\n    }\n  }\n  if uncertain<=MAXT && uncertain<=best+EPS {results[i]=Result(vec4f(uncertain,-1,2,0),vec4f(0),vec4f(0));return;}\n  if owner<0 {results[i]=Result(vec4f(0,-1,0,0),vec4f(0),vec4f(16,27,43,255));return;}\n  let p=o+best*d;let h=select(0.0,micro(p.xy,n).w,owner==1 && normal.z>0.5);\n  let shade=0.42+0.58*max(0.0,dot(normal,vec3f(.35,.4,.85)));\n  results[i]=Result(vec4f(best,f32(owner),1,0),vec4f(normal,0),vec4f(clamp(vec3f(160,183,205)*shade+h,vec3f(0),vec3f(255)),255));\n}");
+      assert.deepEqual(gpuMicro.failures,[],JSON.stringify(gpuMicro));
+      assert.equal(gpuMicro.counts["source/HIT"],443);assert.equal(gpuMicro.counts["source/MISS"],837);
+      assert.equal(gpuMicro.counts["vertical/HIT"],64);assert.equal(gpuMicro.counts["oblique/HIT"],36);
+      assert.equal(gpuMicro.counts["reverse/UNRESOLVED"],12);assert.equal(gpuMicro.counts["tangent/UNRESOLVED"],1);
+      assert.equal(gpuMicro.benchmark.hitCount,58800);
+      console.log("STUDIO_R4B_WEBGPU_COMPUTE_RESEARCH_PASS",JSON.stringify(gpuMicro));
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
       const nativeReport=JSON.parse(await g1Save(g1Page,'#downloads button:text-is("report.json")'));
