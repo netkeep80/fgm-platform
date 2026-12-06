@@ -149,6 +149,12 @@ function opSilhouette(shapes) {
     if(shapes.some(s=>{
       if(s.kind==="sphere"){
         const [a,b]=opProject(s.center);
+        if(s.clip!==undefined){
+          // Exact analytic line/ball test constrained by the horizontal slab.
+          const q=[-s.center[0],-d-s.center[1],-d/2-h-s.center[2]];
+          const t=Math.max(-s.clip-q[2],Math.min(s.clip-q[2],-(q[0]+q[1]+q[2])/3));
+          return q.reduce((n,x)=>n+(x+t)**2,0)<s.radius**2;
+        }
         return 3*(u-a)**2+4*(v-b)**2<6*s.radius**2;
       }
       const [a,b,c]=s.center,[i,j,k]=s.half;
@@ -245,9 +251,17 @@ function opHit(s,o,d) {
     const q=o.map((x,i)=>x-s.center[i]),b=q.reduce((n,x,i)=>n+x*d[i],0);
     const c=q.reduce((n,x)=>n+x*x,0)-s.radius*s.radius,k=b*b-c;
     if(k<=0)return null;
-    const t=-b-Math.sqrt(k);
-    if(t<0)return null;
-    return {t,normal:q.map((x,i)=>(x+t*d[i])/s.radius)};
+    let t=-b-Math.sqrt(k),exit=-b+Math.sqrt(k),plane=false;
+    if(s.clip!==undefined){
+      if(d[2]===0){if(Math.abs(q[2])>=s.clip)return null}
+      else{
+        const a=(-s.clip-q[2])/d[2],z=(s.clip-q[2])/d[2];
+        const enter=Math.min(a,z);exit=Math.min(exit,Math.max(a,z));
+        if(enter>t){t=enter;plane=true}
+      }
+    }
+    if(t<0||t>=exit)return null;
+    return {t,normal:plane?[0,0,-Math.sign(d[2])]:q.map((x,i)=>(x+t*d[i])/s.radius)};
   }
   let enter=-Infinity,leave=Infinity,axis=0,sign=0;
   for(let i=0;i<3;i++){
@@ -327,6 +341,23 @@ function intervalHit(s,o,d){
     if(k[0]<=0||a[0]<=0)return UNKNOWN;
     const root=widen(Math.sqrt(k[0]),Math.sqrt(k[1]));
     const t=div(sub(neg(b),root),a),exit=div(add(neg(b),root),a);
+    if(s.clip!==undefined){
+      const lo=sub(exact(s.center[2]),exact(s.clip)),hi=add(exact(s.center[2]),exact(s.clip));
+      if(d[2]===0){
+        if(o[2][1]<lo[0]||o[2][0]>hi[1])return MISS;
+        if(o[2][0]<=lo[1]||o[2][1]>=hi[0])return UNKNOWN;
+      }else{
+        const a=div(sub(lo,o[2]),exact(d[2])),b=div(sub(hi,o[2]),exact(d[2]));
+        const enter=d[2]>0?a:b,leave=d[2]>0?b:a;
+        const e=[Math.max(t[0],enter[0]),Math.max(t[1],enter[1])];
+        const f=[Math.min(exit[0],leave[0]),Math.min(exit[1],leave[1])];
+        if(e[0]>f[1]||f[1]<0)return MISS;
+        if(e[0]<=0||e[1]>=f[0])return UNKNOWN;
+        if(t[0]>enter[1])return {status:"HIT",t:e};
+        if(enter[0]>t[1])return {status:"HIT",t:e,axis:2,sign:d[2]>0?-1:1};
+        return UNKNOWN;
+      }
+    }
     if(exit[1]<0)return MISS;
     if(t[0]<=0)return UNKNOWN;
     return {status:"HIT",t};
@@ -388,7 +419,7 @@ export function observedRay(shapes,o,d){
     o.length!==3||d.length!==3||![...o,...d].every(v=>Number.isFinite(v)&&Math.abs(v)<=512)||
     d.every(v=>v===0)||d.some(v=>v!==0&&Math.abs(v)<2**-100)||shapes.some(s=>!["sphere","box"].includes(s.kind)||
       s.center?.length!==3||!s.center.every(v=>Number.isFinite(v)&&Math.abs(v)<=128)||
-      (s.kind==="sphere"?!(s.radius>0&&s.radius<=64):
+      (s.kind==="sphere"?!(s.radius>0&&s.radius<=64&&(s.clip===undefined||(s.clip>0&&s.clip<s.radius))):
         !(s.half?.length===3&&s.half.every(v=>v>0&&v<=64)))))return {status:"UNSUPPORTED_DOMAIN"};
   return firstInterval(shapes,o.map(exact),d);
 }
@@ -405,7 +436,7 @@ function paletteAt(image,x,y){
 export function observedColor(image,shapes,hit){
   if(hit.status!=="HIT")return {status:hit.status};
   const s=shapes[hit.owner],p=hit.p;
-  const facing=s.kind==="sphere"?sum(p.map((x,i)=>sub(x,exact(s.center[i])))):exact(hit.sign);
+  const facing=s.kind==="sphere"&&hit.axis===undefined?sum(p.map((x,i)=>sub(x,exact(s.center[i])))):exact(hit.sign);
   if(facing[1]<=0)return {status:"HIDDEN"};
   if(facing[0]<=0)return UNKNOWN;
   const origin=p.map(x=>add(x,exact(L)));
@@ -474,7 +505,7 @@ export async function surfaceRecipe(fit,image,model,proof,binding){
     loftSha256:proof.model_sha256,paletteSha256:await sha256(JSON.stringify(image.sprite.palette_rgb8)),
     binding,parameters:fit.params});
 }
-const surfaceColors={HIDDEN:[75,88,108],UNRESOLVED:[212,156,79],OUTSIDE:[133,106,164],
+const surfaceColors={INFERRED:[174,125,203],HIDDEN:[75,88,108],UNRESOLVED:[212,156,79],OUTSIDE:[133,106,164],
   TRANSPARENT:[91,124,145],MISS:[16,27,43],UNSUPPORTED_DOMAIN:[212,156,79]};
 const rgbStyle=rgb=>"rgb("+rgb.join(",")+")";
 export function paintSurfaceComparison(ctx,image,fit,comparison,errorMode=false){
@@ -508,7 +539,7 @@ export function paintSurfaceComparison(ctx,image,fit,comparison,errorMode=false)
       source:[a+fit.origin[0],b+fit.origin[1]]}:null;
   };
 }
-export function surfaceCamera(fit,yaw,pitch,zoom,w=280,h=210){
+export function surfaceCamera(fit,yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
   const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
   for(const s of fit.shapes)for(let i=0;i<3;i++){
     const r=s.kind==="sphere"?s.radius:s.half[i];
@@ -520,24 +551,128 @@ export function surfaceCamera(fit,yaw,pitch,zoom,w=280,h=210){
   const scale=extent/(Math.min(w,h)*.82*zoom);
   return (x,y)=>{
     const a=(x+.5-w/2)*scale,b=(y+.5-h/2)*scale;
-    return {o:focus.map((v,i)=>v+right[i]*a+down[i]*b+forward[i]*(extent+1)),d};
+    return {o:focus.map((v,i)=>v+pan[i]+right[i]*a+down[i]*b+forward[i]*(extent+1)),d};
   };
 }
-export function paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,provenance=false){
-  const w=280,h=210,camera=surfaceCamera(fit,yaw,pitch,zoom,w,h);
+// Move the orthographic focus so that the selected screen ray remains fixed.
+// Normalized coordinates use a 4:3 viewport; no perspective or texture scaling.
+export function galleryPan(fit,yaw,pitch,oldZoom,newZoom,pan,from,to){
+  const a=surfaceCamera(fit,yaw,pitch,oldZoom,840,630,pan)(from[0]*840-.5,from[1]*630-.5).o;
+  const b=surfaceCamera(fit,yaw,pitch,newZoom,840,630,pan)(to[0]*840-.5,to[1]*630-.5).o;
+  // Bounded translation is a navigation limit, not a change to model coordinates.
+  return pan.map((v,i)=>Math.max(-64,Math.min(64,v+a[i]-b[i])));
+}
+export function renderObservedBuffer(image,fit,yaw,pitch,zoom,provenance=false,w=280,h=210,pan=[0,0,0]){
+  const camera=surfaceCamera(fit,yaw,pitch,zoom,w,h,pan);
   const trace=intervalTracer(fit.shapes,camera(0,0).d);
   const at=(x,y)=>{
-    const {o}=camera(x,y);
-    return observedColor(image,fit.shapes,trace(o));
+    const {o}=camera(x,y),hit=trace(o);
+    if(!image){
+      if(hit.status!=="HIT")return {status:hit.status};
+      const shape=fit.shapes[hit.owner];
+      const n=hit.axis!==undefined?[0,1,2].map(i=>i===hit.axis?hit.sign:0):
+        hit.p.map((p,i)=>((p[0]+p[1])/2-shape.center[i])/shape.radius);
+      const light=.42+.58*Math.max(0,.35*n[0]+.4*n[1]+.85*n[2]);
+      return {status:"INFERRED",owner:hit.owner,rgb:[160,183,205].map(v=>Math.round(v*light))};
+    }
+    const sample=observedColor(image,fit.shapes,hit);
+    // Inferred, locally sampled colors are only a preview for genuinely hit,
+    // unobserved areas; never change the geometric error or source attribution.
+    if(fit.prototype&&hit.status==="HIT"&&["HIDDEN","OUTSIDE","TRANSPARENT"].includes(sample.status)){
+      const shape=fit.shapes[hit.owner];
+      return {status:"INFERRED",reason:sample.status,owner:hit.owner,rgb:fit.palette[shape.material]};
+    }
+    return sample;
   };
-  const raster=document.createElement("canvas");raster.width=w;raster.height=h;
-  const rc=raster.getContext("2d"),im=rc.createImageData(w,h);
+  const data=new Uint8ClampedArray(w*h*4),counts={};
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-    const s=at(x,y),rgb=s.status==="OBSERVED"?(provenance?[159,223,163]:s.rgb):
-      surfaceColors[s.status]??surfaceColors.UNRESOLVED;
-    im.data.set([...rgb,255],4*(y*w+x));
+    const s=at(x,y);counts[s.status]=(counts[s.status]??0)+1;
+    const rgb=s.status==="OBSERVED"?(provenance?[159,223,163]:s.rgb):
+      s.status==="INFERRED"&&!provenance?s.rgb:surfaceColors[s.status]??surfaceColors.UNRESOLVED;
+    data.set([...rgb,255],4*(y*w+x));
   }
+  return {data,counts,at,width:w,height:h};
+}
+export function paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,provenance=false,pan=[0,0,0]){
+  const rendered=renderObservedBuffer(image,fit,yaw,pitch,zoom,provenance,280,210,pan),{width:w,height:h}=rendered;
+  const raster=document.createElement("canvas");raster.width=w;raster.height=h;
+  const rc=raster.getContext("2d"),im=rc.createImageData(w,h);im.data.set(rendered.data);
   rc.putImageData(im,0,0);ctx.imageSmoothingEnabled=false;
   ctx.drawImage(raster,0,0,ctx.canvas.width,ctx.canvas.height);
-  return (x,y)=>at(Math.floor(x*w/ctx.canvas.width),Math.floor(y*h/ctx.canvas.height));
+  return (x,y)=>rendered.at(Math.floor(x*w/ctx.canvas.width),Math.floor(y*h/ctx.canvas.height));
 }
+
+// R2 A: bounded declarative prototype profile. It is not a class recognizer.
+// A clipped sphere is represented by the existing FGM intersection operation.
+const sourceKeys=["loft","selected_mcd","pck","tab","palette"];
+const plainKeys=(o,keys)=>o&&typeof o==="object"&&!Array.isArray(o)&&Object.keys(o).sort().join()===keys.slice().sort().join();
+const identifier=x=>typeof x==="string"&&/^[a-z][a-z0-9_]{0,31}$/.test(x);
+const dyadic=x=>Number.isFinite(x)&&Math.abs(x)<=64&&Number.isInteger(x*16);
+const vector=v=>Array.isArray(v)&&v.length===3&&v.every(dyadic);
+export function prototypeMatches(prototype,report){
+  const src=prototype?.source;
+  return Boolean(src&&report?.source&&src.dataset_label===report.source.dataset_label&&src.local_index===report.source.local_index&&
+    src.part===report.source.part&&src.frame_id===report.frame_id&&src.palette_index===report.palette_index&&
+    src.p_level===report.p_level&&report.right_half===false&&sourceKeys.every(k=>/^[a-f0-9]{64}$/.test(src.input_sha256?.[k]??"")&&src.input_sha256[k]===report.input_sha256?.[k]));
+}
+export function agentShapes(prototype){
+  const bad=()=>{throw Error("E_AGENT_PROTOTYPE")};
+  if(!plainKeys(prototype,["schema","revision","source","shapes"])||prototype.schema!=="fgm-agent-prototype/1"||
+    !identifier(prototype.revision)||
+    !plainKeys(prototype.source,["dataset_label","local_index","part","frame_id","palette_index","p_level","input_sha256"])||
+    !plainKeys(prototype.source.input_sha256,sourceKeys)||
+    !sourceKeys.every(k=>/^[a-f0-9]{64}$/.test(prototype.source.input_sha256[k]))||
+    !/^[A-Z0-9_-]{1,48}$/.test(prototype.source.dataset_label)||prototype.source.part!=="object"||
+    !integer(prototype.source.local_index,0,255)||!integer(prototype.source.frame_id,0,255)||
+    !integer(prototype.source.palette_index,0,8191)||!integer(prototype.source.p_level,0,64)||
+    !Array.isArray(prototype.shapes)||prototype.shapes.length<1||prototype.shapes.length>4)bad();
+  const ids=new Set(),shapes=prototype.shapes.map(s=>{
+    const box=s.kind==="box",sphere=s.kind==="sphere";
+    if(!plainKeys(s,box?["id","kind","center","half"]:s.clip===undefined?["id","kind","center","radius"]:["id","kind","center","radius","clip"])||
+      (!box&&!sphere)||!identifier(s.id)||ids.has(s.id)||!vector(s.center)||
+      (box?(!vector(s.half)||!s.half.every(x=>x>0&&x<=32)):
+        !(dyadic(s.radius)&&s.radius>0&&s.radius<=32&&(s.clip===undefined||(dyadic(s.clip)&&s.clip>0&&s.clip<s.radius)))))bad();
+    ids.add(s.id);return {...s,material:s.id};
+  }).sort((a,b)=>a.id<b.id?-1:a.id>b.id?1:0);
+  return shapes;
+}
+export function fitAgentPrototype(image,report,prototype){
+  const bad=()=>{throw Error("E_AGENT_PROTOTYPE")};
+  const shapes=agentShapes(prototype);
+  if(!prototypeMatches(prototype,report)||image.sprite.right_half||image.sprite.p_level!==prototype.source.p_level||image.indices?.length!==1280)bad();
+  const origin=[image.sprite.anchor[0],image.sprite.anchor[1]+image.sprite.p_level];
+  const observed=new Set(image.pixels.filter(p=>p[2]&2).map(([x,y])=>opKey(x-origin[0],y-origin[1])));
+  for(let i=0;i<1280;i++)if(Boolean(image.indices[i])!==observed.has(opKey(i%32,Math.floor(i/32)-image.sprite.p_level)))bad();
+  const predicted=opSilhouette(shapes),score=opMeasure(predicted,observed);
+  const baseline=opMeasure(image.pixels.filter(p=>p[2]&1).map(([x,y])=>[x-origin[0],y-origin[1]]),observed);
+  const sums=shapes.map(()=>[0,0,0,0]);
+  for(const [x,y] of predicted){const hit=sourceSample(image,shapes,x,y);if(hit.status==="OBSERVED"){
+    const sum=sums[hit.owner];hit.rgb.forEach((v,i)=>sum[i]+=v);sum[3]++;
+  }}
+  const palette=Object.fromEntries(shapes.map((s,i)=>[s.material,sums[i][3]?sums[i].slice(0,3).map(v=>Math.round(v/sums[i][3])):[130,130,130]]));
+  return {prototype,params:{prototype},shapes,origin,predicted,score,baseline,palette};
+}
+export async function agentPrototypePackage(fit,visualSha,loftSha){
+  if(!fit.prototype||![visualSha,loftSha].every(s=>/^[a-f0-9]{64}$/.test(s)))throw Error("E_AGENT_PROTOTYPE");
+  const parameters={},contributions=fit.shapes.map(s=>{
+    parameters[s.id+"_center"]=s.center;
+    const nodes=[{id:"size",op:"constant",type:s.kind==="box"?"vec3":"length",value:s.kind==="box"?s.half:s.radius},
+      s.kind==="box"?{id:"shape",op:"box",halfSize:"size"}:{id:"shape",op:"sphere",radius:"size"}];
+    parameters[s.id+"_size"]=s.kind==="box"?s.half:s.radius;
+    let root="shape";
+    if(s.clip!==undefined){
+      parameters[s.id+"_clip"]=s.clip;
+      nodes.push({id:"slab_size",op:"constant",type:"vec3",value:[s.radius,s.radius,s.clip]},
+        {id:"slab",op:"box",halfSize:"slab_size"},{id:"clipped",op:"intersection",left:"shape",right:"slab"});root="clipped";
+    }
+    nodes.push({id:"offset",op:"constant",type:"vec3",value:s.center},{id:"translated",op:"translate",field:root,offset:"offset"});
+    return {id:s.id,material:"stone",priority:0,field:{op:"program",parameters:{},program:{version:"fgm-0",root:"translated",nodes}}};
+  });
+  const generation={algorithm:"ai_individual_hypothesis",version:"0.1.0",parameters,resources:{observed_r05:visualSha,collision_model:loftSha}};
+  const canonical=x=>Array.isArray(x)?x.map(canonical):x&&typeof x==="object"?Object.fromEntries(Object.keys(x).sort().map(k=>[k,canonical(x[k])])):x;
+  const seed=await sha256(JSON.stringify(canonical(["fgm:seed:1",{generation,purpose:"model"}])));
+  return JSON.stringify(canonical({format:"fgm-package/1",interpreter:"fgm-0/1",generation,model:{seed,volumes:{},contributions}}));
+}
+
+// Published review catalog: geometry only; never original pixel or palette data.
+export const publishedPrototypes = [{"label":"U_WALL02 №27 — технологическая конструкция","revisionLabel":"R1 · на визуальной приёмке","map":"MARS07","tile":[6,4,0],"datasets":["BLANKS","MARS","U_WALL02"],"tabBits":16,"frameSlot":0,"prototype":{"schema":"fgm-agent-prototype/1","revision":"mars27_r1","source":{"dataset_label":"U_WALL02","local_index":27,"part":"object","frame_id":37,"palette_index":4,"p_level":0,"input_sha256":{"loft":"b9a9976e936b0a4a530a3cff2d5faa306d51d41e4039baf2a8a66e02318277c3","selected_mcd":"08c569a6cd4dd67c05575f8572c8160067f9d63bd760be6d7fe510c103906bfa","pck":"ea54f2951c0d85cfe127082bee013f46f80f6096b24c88b1bfcf53973102ca32","tab":"73bf377320676d5ac1d3428e3431b4c58567a476baf5d602359b5dab897e52de","palette":"0192fac0eea7276075693080497e04be2bb2396892001a3f3532d6651714fba8"}},"shapes":[{"kind":"sphere","center":[12.1875,12.0625,1],"radius":6.75,"clip":1,"id":"lower_plate"},{"kind":"sphere","center":[12.375,11.875,6.875],"radius":6.75,"clip":2.75,"id":"upper_plate"},{"kind":"box","center":[6.5,10.75,12.875],"half":[0.75,4.25,8.75],"id":"upright"},{"kind":"box","center":[12.3125,12,3.0625],"half":[1.25,1.25,1.3125],"id":"stem"}]}}];

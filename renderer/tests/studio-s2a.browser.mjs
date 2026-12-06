@@ -440,6 +440,68 @@ try{
     await g1Load(g1Page,secondBytes);await g1Wait(g1Page,"OP2_READY");
     assert.deepEqual(await g1Save(g1Page),secondBytes);
     console.log("STUDIO_G1_R02_OCCURRENCE_RECIPE_PASS");
+    const gallery=await network.context.newPage();
+    try{
+      const canvas=gallery.locator("#gallery-preview");
+      const waitFrame=async(old)=>gallery.waitForFunction(n=>Number(document.querySelector("#gallery-preview").dataset.frame)>n,old);
+      const frame=()=>canvas.evaluate(c=>Number(c.dataset.frame||0));
+      const digestFrame=()=>canvas.evaluate(c=>c.toDataURL());
+      const change=async(action)=>{const n=await frame();await action();await waitFrame(n)};
+      await gallery.goto(url+"/#models");await waitFrame(0);
+      assert.equal(await gallery.locator("#model-gallery").isVisible(),true);
+      assert.equal(await gallery.locator("main").isVisible(),false);
+      assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"GEOMETRY");
+      assert.ok(await canvas.getAttribute("data-revision"));
+      const startFrame=await digestFrame();
+      await canvas.scrollIntoViewIfNeeded();const box=await canvas.boundingBox();
+      await change(async()=>{
+        await gallery.mouse.move(box.x+box.width*.5,box.y+box.height*.5);await gallery.mouse.down();
+        await gallery.mouse.move(box.x+box.width*.5+55,box.y+box.height*.5+22);await gallery.mouse.up();
+      });
+      assert.notEqual(await digestFrame(),startFrame);
+      await change(()=>gallery.locator("#gallery-10x").click());
+      assert.equal(await canvas.getAttribute("data-zoom"),"10");
+      await change(()=>gallery.locator("#gallery-100x").click());
+      assert.equal(await canvas.getAttribute("data-zoom"),"100");
+      await change(()=>gallery.locator("#gallery-reset").click());
+      assert.equal(await canvas.getAttribute("data-zoom"),"1");assert.equal(await digestFrame(),startFrame);
+      // Exercise exactly the same published module with a public synthetic
+      // catalog entry. Only the data literal is changed, not rendering or WASM.
+      const nativeReport=JSON.parse(await g1Save(g1Page,'#downloads button:text-is("report.json")'));
+      const src={dataset_label:nativeReport.source.dataset_label,local_index:nativeReport.source.local_index,part:nativeReport.source.part,
+        frame_id:nativeReport.frame_id,palette_index:nativeReport.palette_index,p_level:nativeReport.p_level,
+        input_sha256:Object.fromEntries(["loft","selected_mcd","pck","tab","palette"].map(k=>[k,nativeReport.input_sha256[k]]))};
+      const entry={label:"Синтетический контроль",revisionLabel:"Контроль",map:"CULTA00",tile:nativeReport.tile,
+        datasets:["BLANKS","CULTIVAT","BARN"],tabBits:16,frameSlot:0,
+        prototype:{schema:"fgm-agent-prototype/1",revision:"synthetic_r1",source:src,
+          shapes:[{id:"plate",kind:"sphere",center:[8,8,6],radius:4,clip:1.5},
+            {id:"panel",kind:"box",center:[8,8,12],half:[1,3,5]}]}};
+      const module=await readFile(join(root,"r05-view.mjs"),"utf8");
+      const pattern=/export const publishedPrototypes = [^\n]*;/;
+      assert.match(module,pattern);
+      await gallery.route("**/r05-view.mjs",route=>route.fulfill({status:200,contentType:"text/javascript; charset=utf-8",
+        body:module.replace(pattern,()=> "export const publishedPrototypes = "+JSON.stringify([entry])+";")}));
+      await gallery.reload();await waitFrame(0);
+      assert.equal(await canvas.getAttribute("data-revision"),"synthetic_r1");
+      await gallery.locator("#gallery-directory").setInputFiles(g1Dir);
+      await gallery.waitForFunction(()=>["READY","ERROR"].includes(document.querySelector("#gallery-status").dataset.state),null,{timeout:60000});
+      assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"READY",await gallery.locator("#gallery-status").textContent());
+      await gallery.waitForFunction(()=>!document.querySelector("#gallery-export").disabled);
+      assert.equal(await gallery.locator("#gallery-compare").isEnabled(),true);
+      await change(()=>gallery.locator("#gallery-compare").click());assert.equal(await canvas.getAttribute("data-mode"),"compare");
+      await change(()=>gallery.locator("#gallery-3d").click());assert.equal(await canvas.getAttribute("data-mode"),"3d");
+      await gallery.locator("#model-gallery details summary").click();
+      const candidate=JSON.parse(await g1Save(gallery,"#gallery-export"));
+      assert.equal(candidate.format,"fgm-package/1");assert.equal(candidate.model.contributions.length,2);
+      const altered=Buffer.from(pal);altered[4*774+17*3]^=1;
+      await writeFile(join(g1Dir,"GEODATA/PALETTES.DAT"),altered);
+      await gallery.locator("#gallery-directory").setInputFiles([]);await gallery.locator("#gallery-directory").setInputFiles(g1Dir);
+      await gallery.waitForFunction(()=>document.querySelector("#gallery-status").dataset.state==="ERROR",null,{timeout:60000});
+      assert.equal(await gallery.locator("#gallery-compare").isDisabled(),true);
+      assert.equal(await gallery.locator("#gallery-export").isDisabled(),true);
+      assert.equal(await canvas.isVisible(),true);
+      console.log("STUDIO_R2_GALLERY_100X_LOCAL_SOURCE_PASS");
+    }finally{await gallery.close()}
   }finally{await g1Page.close();await rm(g1Dir,{recursive:true,force:true})}
   // Negative source identity: valid bytes are not enough when the binding is wrong.
   await page.locator("#sprite-dataset").fill("UNKNOWN");

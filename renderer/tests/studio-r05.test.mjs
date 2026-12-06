@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -197,4 +197,63 @@ test("G1 conservative projection rejection preserves full tracing",()=>{
     }
   }
   assert.equal(observedRay(fit.shapes,[0,0,0],[1,1e-200,1]).status,"UNSUPPORTED_DOMAIN");
+});
+
+
+test("R2 A clipped sphere is the intersection, not a rescaled full sphere",()=>{
+  const shape={kind:"sphere",center:[8,8,8],radius:3,clip:1};
+  const hit=observedRay([shape],[8,8,16],[0,0,-1]);
+  assert.equal(hit.status,"HIT");assert.equal(hit.axis,2);assert.equal(hit.sign,1);
+  assert.ok(hit.t[0]<=7&&hit.t[1]>=7);
+  const side=observedRay([shape],[0,8,8],[1,0,0]);
+  assert.equal(side.status,"HIT");assert.equal(side.axis,undefined);
+  assert.ok(side.t[0]<=5&&side.t[1]>=5);
+  assert.equal(observedRay([shape],[0,8,10],[1,0,0]).status,"MISS");
+  assert.equal(observedRay([shape],[0,8,9],[1,0,0]).status,"UNRESOLVED");
+  const rear=observedRay([shape],[8,8,0],[0,0,1]);
+  assert.equal(rear.status,"HIT");assert.equal(rear.sign,-1);
+  const image={sprite:{p_level:0,anchor:[0,0],palette_rgb8:Array.from({length:256},()=>[200,30,40])},indices:new Uint8Array(1280).fill(1)};
+  assert.equal(observedColor(image,[shape],rear).status,"HIDDEN");
+});
+test("R2 A published profile has no source pixels; exact source and FGM composition required",async()=>{
+  for(const entry of publishedPrototypes){
+    const p=entry.prototype,shapes=agentShapes(p);
+    const raw=JSON.stringify(p);
+    assert.ok(!/indices_hex|palette_rgb8|\.PCK.*base64/.test(raw));
+    assert.ok(shapes.length>0);
+    const report={source:{dataset_label:p.source.dataset_label,local_index:p.source.local_index,part:p.source.part},
+      frame_id:p.source.frame_id,palette_index:p.source.palette_index,p_level:p.source.p_level,
+      right_half:false,input_sha256:p.source.input_sha256};
+    const image={sprite:{p_level:p.source.p_level,anchor:[0,-p.source.p_level],right_half:false,
+      palette_rgb8:Array.from({length:256},()=>[0,0,0])},indices:new Uint8Array(1280),pixels:[]};
+    const fit=fitAgentPrototype(image,report,p);
+    const model=JSON.parse(await agentPrototypePackage(fit,"1".repeat(64),"2".repeat(64)));
+    assert.equal(model.model.contributions.length,shapes.length);
+    for(const s of shapes.filter(s=>s.clip!==undefined)){
+      const c=model.model.contributions.find(c=>c.id===s.id);
+      assert.ok(c.field.program.nodes.some(n=>n.op==="intersection"&&n.left==="shape"&&n.right==="slab"));
+    }
+    assert.throws(()=>fitAgentPrototype(image,{...report,frame_id:report.frame_id+1},p),/E_AGENT_PROTOTYPE/);
+    assert.throws(()=>fitAgentPrototype(image,{...report,input_sha256:{...report.input_sha256,pck:"0".repeat(64)}},p),/E_AGENT_PROTOTYPE/);
+    const malformed=structuredClone(p);malformed.shapes[0].center[0]=NaN;
+    assert.throws(()=>agentShapes(malformed),/E_AGENT_PROTOTYPE/);
+  }
+});
+test("R2 A orthographic camera supports cursor-fixed 10x/100x zoom and pan",()=>{
+  const fit={shapes:agentShapes(publishedPrototypes[0].prototype)},yaw=Math.PI/4,pitch=Math.asin(1/Math.sqrt(3));
+  const pivot=[.52,.46];let oldZoom=1,pan=[0,0,0];
+  const origin=(zoom,pan,at)=>surfaceCamera(fit,yaw,pitch,zoom,840,630,pan)(at[0]*840-.5,at[1]*630-.5).o;
+  for(const z of [10,100]){
+    const next=galleryPan(fit,yaw,pitch,oldZoom,z,pan,pivot,pivot);
+    const a=origin(oldZoom,pan,pivot),b=origin(z,next,pivot);
+    assert.ok(a.every((v,i)=>Math.abs(v-b[i])<1e-10));
+    pan=next;oldZoom=z;
+  }
+  const target=[.7,.3],next=galleryPan(fit,yaw,pitch,100,100,pan,pivot,target);
+  assert.ok(origin(100,pan,pivot).every((v,i)=>Math.abs(v-origin(100,next,target)[i])<1e-10));
+  const frame=(yaw,zoom,pan)=>renderObservedBuffer(null,fit,yaw,pitch,zoom,false,80,60,pan).data;
+  const initial=frame(yaw,1,[0,0,0]);
+  assert.notDeepEqual(initial,frame(yaw+.8,1,[0,0,0]));
+  assert.notDeepEqual(initial,frame(yaw,100,pan));
+  assert.deepEqual(initial,frame(yaw,1,[0,0,0]));
 });
