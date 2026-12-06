@@ -817,6 +817,233 @@ export async function paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled)
   ctx.imageSmoothingEnabled=false;ctx.drawImage(c,0,0,ctx.canvas.width,ctx.canvas.height);return r;
 }
 
+
+// R4b.2: shared shader for the diagnostic oracle and opt-in direct preview.
+// Fixed profile; approximate f32, synthetic colour, amber unresolved rays.
+export const marsMicroGpuShader=`// Fixed MARS27 research kernel. f32 preview, not interval certificate.
+struct Ray { o: vec4f, d: vec4f }
+struct Result { hit: vec4f, normal: vec4f, color: vec4f }
+struct Span { lo: f32, hi: f32, face: vec3f, state: u32 }
+@group(0) @binding(0) var<storage,read> rays: array<Ray>;
+@group(0) @binding(1) var<storage,read_write> results: array<Result>;
+const Z: f32 = 9.625;
+const EPS: f32 = 0.00004;
+const MAXT: f32 = 64.0;
+fn bump(t: f32) -> f32 { return 16.0*t*t*(1.0-t)*(1.0-t); }
+fn deriv(t: f32) -> f32 { return 32.0*t*(1.0-t)*(1.0-2.0*t); }
+fn micro(p: vec2f, n: u32) -> vec4f {
+  let q=p-vec2f(11.375,10.875);
+  if any(q<=vec2f(0)) || any(q>=vec2f(2)) { return vec4f(0); }
+  var acc=vec4f(0);
+  for(var k=0u;k<n;k++){
+    let s=f32(1u<<k); let a=q*s; let i=floor(a); let uv=a-i;
+    let u=uv.x; let v=uv.y; let b=bump(u); let c=bump(v);
+    let sg=select(1.0,-1.0,((u32(i.x+i.y)+k)&1u)==1u);
+    let A=0.0625/(s*s); let C=8.0/(s*s);
+    acc+=sg*vec4f(A*b*(2*u-1)*c,A*s*(deriv(u)*(2*u-1)+2*b)*c,A*s*b*(2*u-1)*deriv(v),C*b*c*(2*v-1));
+  }
+  return acc;
+}
+fn miss()->Span {return Span(1,0,vec3f(0),0u);}
+fn range_box(o:vec3f,d:vec3f,lo:vec3f,hi:vec3f)->Span{
+  var r=Span(0,MAXT,vec3f(0),1u);
+  for(var k=0u;k<3u;k++){
+    if abs(d[k])<1e-12 {
+      if o[k]<lo[k] || o[k]>hi[k] {return miss();}
+      if abs(o[k]-lo[k])<=EPS || abs(o[k]-hi[k])<=EPS {r.state=2u;}
+    } else {
+      let a=(lo[k]-o[k])/d[k];let b=(hi[k]-o[k])/d[k];let t=min(a,b);
+      if t>r.lo {r.lo=t;r.face=vec3f(0);r.face[k]=-sign(d[k]);}
+      r.hi=min(r.hi,max(a,b));
+      if r.hi<r.lo-EPS{return miss();}
+    }
+  }
+  if r.hi-r.lo<=EPS || r.lo<=EPS {r.state=2u;}
+  return r;
+}
+fn ball(o:vec3f,d:vec3f,c:vec3f)->Span{
+  let q=o-c; let a=dot(d,d); let mid=-dot(q,d)/a;
+  let closest=q+mid*d; let r2=45.5625-dot(closest,closest);
+  if r2 < -EPS{return miss();}
+  let h=sqrt(max(r2,0.0)/a);let l=max(0.0,mid-h);let u=min(MAXT,mid+h);
+  if u<l-EPS{return miss();}
+  return Span(l,u,normalize(q+l*d),select(1u,2u,r2<=EPS || l<=EPS || u-l<=EPS));
+}
+fn cut(r0:Span,o:vec3f,d:vec3f,zlo:f32,zhi:f32)->Span{
+  var r=r0;if r.state==0u{return r;}
+  if abs(d.z)<1e-12 {if o.z<zlo-EPS || o.z>zhi+EPS{return miss();} if abs(o.z-zlo)<=EPS || abs(o.z-zhi)<=EPS{r.state=2u;}return r;}
+  let a=(zlo-o.z)/d.z;let b=(zhi-o.z)/d.z;let t=min(a,b);
+  if t>r.lo {r.lo=t;r.face=vec3f(0,0,-sign(d.z));}
+  r.hi=min(r.hi,max(a,b));
+  if r.hi<r.lo-EPS{return miss();}
+  if r.hi-r.lo<=EPS || r.lo<=EPS{r.state=2u;}
+  return r;
+}
+fn top(o:vec3f,d:vec3f,t:f32,n:u32)->f32{let p=o+d*t;return p.z-Z-micro(p.xy,n).x;}
+fn upper(o:vec3f,d:vec3f,n:u32)->Span{
+  let s=ball(o,d,vec3f(12.375,11.875,6.875));
+  if n==0u{return cut(s,o,d,4.125,Z);}
+  var H=0.0;var slope=0.0;
+  for(var k=0u;k<n;k++){let scale=f32(1u<<k);H+=0.0625/(scale*scale);slope+=0.0625/scale;}
+  let patchSpan=range_box(o,d,vec3f(11.375,10.875,Z-H),vec3f(13.375,12.875,Z+H));
+  if patchSpan.state==0u{return cut(s,o,d,4.125,Z);}
+  // Only monotone descending graph crossings. Other possible patch
+  // intersections are left unresolved for a CPU fallback.
+  if d.z>=-slope*(2*abs(d.x)+4*abs(d.y)) {
+    let baseline=cut(s,o,d,4.125,Z);
+    if baseline.state==1u && baseline.lo<patchSpan.lo-EPS {return baseline;}
+    let earliest=select(patchSpan.lo,min(baseline.lo,patchSpan.lo),baseline.state!=0u);
+    return Span(earliest,patchSpan.hi,vec3f(0),2u);
+  }
+  var r=cut(s,o,d,4.125,Z+H);
+  if r.state!=1u{return r;}
+  if top(o,d,r.lo,n)<-EPS {return r;}
+  if top(o,d,r.hi,n)>EPS{return miss();}
+  var a=r.lo;var b=r.hi;
+  for(var i=0u;i<28u;i++){let m=(a+b)*0.5;if top(o,d,m,n)>0.0{a=m;}else{b=m;}}
+  r.lo=(a+b)*0.5;
+  if r.hi-r.lo<=EPS {r.state=2u;return r;}
+  let h=micro((o+d*r.lo).xy,n);r.face=normalize(vec3f(-h.y,-h.z,1));
+  return r;
+}
+fn traceRay(o:vec3f,d:vec3f,n:u32)->Result{
+  if dot(d,d)<1e-12 || n>3u {return Result(vec4f(0,-1,2,0),vec4f(0),vec4f(0));}
+  let a=cut(ball(o,d,vec3f(12.1875,12.0625,1)),o,d,0,2);
+  let b=upper(o,d,n);
+  let c=range_box(o,d,vec3f(5.75,6.5,4.125),vec3f(7.25,15,21.625));
+  let e=range_box(o,d,vec3f(11.0625,10.75,1.75),vec3f(13.5625,13.25,4.375));
+  let spans=array<Span,4>(a,b,c,e);
+  var best=MAXT+1;var owner=-1;var normal=vec3f(0);var uncertain=MAXT+1;
+  for(var k=0u;k<4u;k++){
+    let s=spans[k];
+    if s.state==2u {uncertain=min(uncertain,s.lo);}
+    if s.state==1u {
+      if abs(s.lo-best)<=EPS {uncertain=min(uncertain,s.lo);}
+      if s.lo<best {best=s.lo;owner=i32(k);normal=s.face;}
+    }
+  }
+  if uncertain<=MAXT && uncertain<=best+EPS {return Result(vec4f(uncertain,-1,2,0),vec4f(0),vec4f(0));}
+  if owner<0 {return Result(vec4f(0,-1,0,0),vec4f(0),vec4f(16,27,43,255));}
+  let p=o+best*d;let h=select(0.0,micro(p.xy,n).w,owner==1 && normal.z>0.5);
+  let shade=0.42+0.58*max(0.0,dot(normal,vec3f(.35,.4,.85)));
+  return Result(vec4f(best,f32(owner),1,0),vec4f(normal,0),vec4f(clamp(vec3f(160,183,205)*shade+h,vec3f(0),vec3f(255)),255));
+}
+
+// Diagnostic entry point retained; frame entry has no per-ray buffers.
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3u){
+  let i=id.x;if i>=arrayLength(&rays){return;}
+  let ray=rays[i];results[i]=traceRay(ray.o.xyz,ray.d.xyz,u32(ray.o.w));
+}
+struct Camera { origin:vec4f, stepX:vec4f, stepY:vec4f, direction:vec4f }
+@group(1) @binding(0) var<uniform> camera: Camera;
+@group(1) @binding(1) var frameImage: texture_storage_2d<rgba8unorm,write>;
+fn cameraRay(id:vec2u)->Ray{
+  let o=camera.origin.xyz+f32(id.x)*camera.stepX.xyz+f32(id.y)*camera.stepY.xyz;
+  return Ray(vec4f(o,camera.origin.w),camera.direction);
+}
+@compute @workgroup_size(8,8)
+fn frame(@builtin(global_invocation_id) id:vec3u){
+  if any(id.xy>=textureDimensions(frameImage)){return;}
+  let r=cameraRay(id.xy);
+  let v=traceRay(r.o.xyz,r.d.xyz,u32(r.o.w));
+  let rgba=select(v.color,vec4f(212,156,79,255),v.hit.z==2.0);
+  textureStore(frameImage,vec2i(id.xy),rgba/255.0);
+}
+@group(0) @binding(2) var displayImage:texture_2d<f32>;
+@vertex fn displayVertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
+  let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+  return vec4f(p[i],0,1);
+}
+@fragment fn displayFragment(@builtin(position) p:vec4f)->@location(0) vec4f{
+  return textureLoad(displayImage,vec2i(p.xy),0);
+}
+`;
+const marsGpuBounds=Object.freeze({
+  lo:[5.4375,5.125,-5.75],hi:[19.125,18.8125,21.625]
+});
+export function marsGpuCamera({yaw,pitch,zoom,pan=[0,0,0],width,height}){
+  if(![yaw,pitch,zoom,...pan].every(Number.isFinite)||Math.abs(yaw)>1e6||Math.abs(pitch)>1.5||
+    zoom<.3||zoom>100||pan.length!==3||pan.some(v=>Math.abs(v)>64)||
+    ![width,height].every(x=>Number.isInteger(x)&&x>=1&&x<=2048)||width/height>4||height/width>4)
+    throw Error("E_MARS_GPU_CAMERA");
+  const {lo,hi}=marsGpuBounds,center=lo.map((x,i)=>(x+hi[i])/2),extent=Math.hypot(...lo.map((x,i)=>hi[i]-x));
+  const c=Math.cos(yaw),s=Math.sin(yaw),cp=Math.cos(pitch),sp=Math.sin(pitch);
+  const right=[c,-s,0],down=[s*sp,c*sp,-cp],d=[-s*cp,-c*cp,-sp];
+  const scale=extent/(Math.min(width,height)*.82*zoom),dx=right.map(v=>v*scale),dy=down.map(v=>v*scale);
+  // Same orthographic lines, rebased to a plane 24 units in front of the
+  // model centre. Full AABB lies within radius <17; all depths in [0,64].
+  const along=pan.reduce((a,v,i)=>a+v*d[i],0);
+  const o=center.map((v,i)=>v+pan[i]-d[i]*(along+24)+dx[i]*(.5-width/2)+dy[i]*(.5-height/2));
+  return new Float32Array([...o,marsMicroLevels(zoom),...dx,0,...dy,0,...d,0]);
+}
+async function marsGpuChecked(device,action){
+  const scopes=["internal","out-of-memory","validation"];for(const s of scopes)device.pushErrorScope(s);
+  let result,error;
+  try{result=await action()}catch(e){error=e}
+  const errors=await Promise.all(scopes.map(()=>device.popErrorScope().catch(e=>e)));
+  if(error)throw error;
+  if(errors.some(Boolean))throw Error("E_MARS_GPU_FRAME: "+errors.filter(Boolean).map(e=>e.message).join("; "));
+  return result;
+}
+export async function createMarsMicroGpu(canvas,fit,onLoss){
+  if(!marsMicroEligible(fit.shapes))throw Error("E_MARS_MICRO_PROFILE");
+  const {width,height}=canvas;
+  marsGpuCamera({yaw:0,pitch:0,zoom:1,width,height});
+  const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
+  const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
+  const device=await adapter.requestDevice(),context=canvas.getContext("webgpu"),format=api.getPreferredCanvasFormat();
+  let texture,uniform,closed=false,lost=false,configured=false,busy=false;
+  function dispose(){if(closed)return;closed=true;texture?.destroy();uniform?.destroy();if(configured)context?.unconfigure();device.destroy()}
+  void device.lost.then(()=>{if(closed)return;lost=true;dispose();onLoss?.()});
+  try{
+    if(!context)throw Error("E_MARS_GPU_CONTEXT");
+    const module=device.createShaderModule({code:marsMicroGpuShader}),report=await module.getCompilationInfo();
+    const errors=report.messages.filter(m=>m.type==="error");
+    if(errors.length)throw Error(errors.map(m=>m.lineNum+": "+m.message).join("\n"));
+    const frameLayout=device.createBindGroupLayout({entries:[
+      {binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:"uniform",minBindingSize:64}},
+      {binding:1,visibility:GPUShaderStage.COMPUTE,storageTexture:{access:"write-only",format:"rgba8unorm"}}]});
+    const empty=device.createBindGroupLayout({entries:[]});
+    const displayLayout=device.createBindGroupLayout({entries:[{binding:2,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:"float"}}]});
+    const compute=await device.createComputePipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[empty,frameLayout]}),
+      compute:{module,entryPoint:"frame"}});
+    const present=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[displayLayout]}),
+      vertex:{module,entryPoint:"displayVertex"},fragment:{module,entryPoint:"displayFragment",targets:[{format}]},primitive:{topology:"triangle-list"}});
+    if(closed||lost)throw Error("E_MARS_GPU_LOST");
+    const resources=await marsGpuChecked(device,()=>{
+      uniform=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+      texture=device.createTexture({size:[width,height],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING});
+      context.configure({device,format,alphaMode:"opaque"});configured=true;
+      const view=texture.createView();
+      return {input:device.createBindGroup({layout:frameLayout,entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}]}),
+        blank:device.createBindGroup({layout:empty,entries:[]}),
+        display:device.createBindGroup({layout:displayLayout,entries:[{binding:2,resource:view}]})};
+    });
+    if(closed||lost)throw Error("E_MARS_GPU_LOST");
+    return {get lost(){return lost},adapter:{vendor:adapter.info?.vendor??"",architecture:adapter.info?.architecture??"",fallback:adapter.info?.isFallbackAdapter===true},
+      dispose,async render(camera){
+        if(closed||lost)throw Error("E_MARS_GPU_LOST");
+        if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
+        const params=marsGpuCamera({...camera,width,height}),start=performance.now();busy=true;
+        try{
+          await marsGpuChecked(device,async()=>{
+            device.queue.writeBuffer(uniform,0,params);
+            const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
+            pass.setPipeline(compute);pass.setBindGroup(0,resources.blank);pass.setBindGroup(1,resources.input);
+            pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
+            const render=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
+              loadOp:"clear",storeOp:"store",clearValue:{r:0,g:0,b:0,a:1}}]});
+            render.setPipeline(present);render.setBindGroup(0,resources.display);render.draw(3);render.end();
+            device.queue.submit([encoder.finish()]);await device.queue.onSubmittedWorkDone();
+          });
+          if(closed||lost)throw Error("E_MARS_GPU_LOST");
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start};
+        }finally{busy=false}
+      }};
+  }catch(error){dispose();throw error}
+}
+
 // R2 A: bounded declarative prototype profile. It is not a class recognizer.
 // A clipped sphere is represented by the existing FGM intersection operation.
 const sourceKeys=["loft","selected_mcd","pck","tab","palette"];

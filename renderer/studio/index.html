@@ -157,8 +157,8 @@ body:not([data-workspace=map]) #battlescape-panel{display:none}
 #model-gallery{max-width:1100px;margin:0 auto;padding:18px}
 #model-gallery[hidden]{display:none}
 body[data-gallery="true"]>main,body[data-gallery="true"]>#studio-workspaces{display:none}
-#gallery-preview{width:100%;height:auto;max-width:min(100%,93vh);max-height:none;min-height:0;aspect-ratio:4/3;background:#101b2b;cursor:grab;touch-action:none}
-#gallery-preview:active{cursor:grabbing}
+#gallery-preview,#gallery-gpu-preview{width:100%;height:auto;max-width:min(100%,93vh);max-height:none;min-height:0;aspect-ratio:4/3;background:#101b2b;cursor:grab;touch-action:none}
+#gallery-preview:active,#gallery-gpu-preview:active{cursor:grabbing}
 #gallery-original{width:128px;height:160px;min-height:0;max-height:none;flex:none}
 #gallery-tools{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:10px 0}
 #gallery-tools button{flex:none}#gallery-select{max-width:480px}#gallery-source-line{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
@@ -178,9 +178,10 @@ body[data-gallery="true"]>main,body[data-gallery="true"]>#studio-workspaces{disp
 <label for="gallery-select">Модель и ревизия</label><select id="gallery-select"></select>
 <p id="gallery-revision" class="muted"></p>
 <div id="gallery-source-line"><label for="gallery-directory">Цвет оригинала (папка UFO)</label><input id="gallery-directory" type="file" webkitdirectory multiple><span id="gallery-status" role="status">Геометрия без оригинальной окраски</span></div>
-<div id="gallery-tools"><button id="gallery-3d" type="button">3D R1</button><button id="gallery-micro" type="button" disabled>Микрорельеф (эксп.)</button><button id="gallery-1x" type="button">1×</button><button id="gallery-compare" type="button" disabled>Сравнение</button><button id="gallery-origin" type="button" disabled>Происхождение</button><button id="gallery-minus" type="button">−</button><button id="gallery-plus" type="button">+</button><button id="gallery-10x" type="button">10×</button><button id="gallery-100x" type="button">100×</button><span id="gallery-zoom">1×</span><button id="gallery-reset" type="button">Исходный вид</button><a href="#source">Диагностика Studio</a></div>
+<div id="gallery-tools"><button id="gallery-3d" type="button">3D R1</button><button id="gallery-micro" type="button" disabled>Микрорельеф CPU (эксп.)</button><button id="gallery-gpu" type="button" disabled>Микрорельеф GPU (эксп.)</button><button id="gallery-1x" type="button">1×</button><button id="gallery-compare" type="button" disabled>Сравнение</button><button id="gallery-origin" type="button" disabled>Происхождение</button><button id="gallery-minus" type="button">−</button><button id="gallery-plus" type="button">+</button><button id="gallery-10x" type="button">10×</button><button id="gallery-100x" type="button">100×</button><span id="gallery-zoom">1×</span><button id="gallery-reset" type="button">Исходный вид</button><a href="#source">Диагностика Studio</a></div>
 <p id="gallery-detail" class="muted" role="status" hidden></p>
 <canvas id="gallery-preview" width="840" height="630" aria-label="Вращаемая восстановленная модель"></canvas>
+<canvas id="gallery-gpu-preview" width="280" height="210" aria-label="Экспериментальная модель WebGPU, синтезированный цвет" hidden></canvas>
 <p class="muted">Перетаскивание — вращение, колесо — приближение к курсору (до 100×), Shift или правая кнопка и перетаскивание — панорама. Микроструктура пока не добавлена; скрытая сторона предположительна.</p>
 <div id="gallery-comparison-labels" hidden class="muted">Оригинал · условная окраска · цвет оригинала (одна сетка R05)</div>
 <details><summary>Результаты и оригинал</summary><button id="gallery-export" type="button" disabled>FGM модели</button><canvas id="gallery-original" width="32" height="40" hidden></canvas><pre id="gallery-metrics">Оригинальные данные не загружены.</pre></details>
