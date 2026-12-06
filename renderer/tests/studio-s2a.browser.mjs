@@ -29,9 +29,58 @@ const server=createServer(async(request,response)=>{
 });
 await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
 const url="http://127.0.0.1:"+server.address().port;
-const browser=await chromium.launch({headless:true,executablePath:process.env.FGM_CHROMIUM,args:["--no-sandbox","--enable-unsafe-webgpu","--use-angle=swiftshader","--enable-unsafe-swiftshader"]});
+// The presentation lane requires Vulkan compositor and a display.
+// https://issues.chromium.org/issues/575926500
+const presentation=process.env.FGM_WEBGPU_PRESENTATION==="1";
+if(presentation)assert.ok(process.env.DISPLAY,"E_STUDIO_PRESENTATION_DISPLAY");
+const args=["--no-sandbox","--enable-unsafe-webgpu","--use-angle=swiftshader","--enable-unsafe-swiftshader"];
+if(presentation)args.push("--ignore-gpu-blocklist","--enable-gpu","--enable-features=Vulkan","--use-vulkan=swiftshader");
+const browser=await chromium.launch({headless:true,executablePath:process.env.FGM_CHROMIUM,args});
 const network=await localBrowserContext(browser);
 try{
+  // Independent known-red-pixel presentation canary, not an FGM test.
+  const canary=await network.context.newPage();
+  try{
+    await canary.goto(url);
+    const evidence=await canary.evaluate(async()=>{
+      const canvas=document.createElement("canvas");
+      canvas.width=64;canvas.height=64;
+      Object.assign(canvas.style,{position:"fixed",top:"0",left:"0",width:"64px",height:"64px",zIndex:"2147483647"});
+      canvas.id="presentation-canary";document.body.appendChild(canvas);
+      const adapter=await navigator.gpu?.requestAdapter();
+      if(!adapter)throw Error("E_STUDIO_PRESENTATION_ADAPTER");
+      const device=await adapter.requestDevice(),context=canvas.getContext("webgpu");
+      if(!context)throw Error("E_STUDIO_PRESENTATION_CONTEXT");
+      globalThis.__presentationCanary={device,context};
+      let loss="";void device.lost.then(info=>{loss=info.reason+": "+info.message});
+      device.pushErrorScope("validation");
+      context.configure({device,format:navigator.gpu.getPreferredCanvasFormat(),alphaMode:"opaque"});
+      const encoder=device.createCommandEncoder();
+      encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
+        clearValue:{r:1,g:0,b:0,a:1},loadOp:"clear",storeOp:"store"}]}).end();
+      device.queue.submit([encoder.finish()]);
+      try{await device.queue.onSubmittedWorkDone()}catch(error){throw Error("E_STUDIO_PRESENTATION_QUEUE: "+error.message+" · "+loss)}
+      const validation=await device.popErrorScope();
+      if(validation)throw Error("E_STUDIO_PRESENTATION_VALIDATION: "+validation.message);
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      return {adapter:adapter.info?.description??"",fallback:adapter.info?.isFallbackAdapter===true,loss};
+    });
+    const png=await canary.locator("#presentation-canary").screenshot();
+    const pixels=await canary.evaluate(async bytes=>{
+      const bitmap=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
+      const c=document.createElement("canvas");c.width=bitmap.width;c.height=bitmap.height;
+      const ctx=c.getContext("2d");ctx.drawImage(bitmap,0,0);
+      const data=ctx.getImageData(0,0,c.width,c.height).data;
+      let red=0;for(let i=0;i<data.length;i+=4)if(data[i]>=250&&data[i+1]<=5&&data[i+2]<=5&&data[i+3]===255)red++;
+      bitmap.close();return {width:c.width,height:c.height,red,total:data.length/4};
+    },Array.from(png));
+    assert.equal(evidence.loss,"","E_STUDIO_PRESENTATION_LOSS");
+    assert.ok(pixels.red>=pixels.total*.99,"E_STUDIO_PRESENTATION_CAPTURE "+JSON.stringify(pixels));
+    console.log("STUDIO_WEBGPU_PRESENTATION_CANARY_PASS",JSON.stringify({presentation,evidence,pixels}));
+  }finally{await canary.evaluate(async()=>{
+    const s=globalThis.__presentationCanary;if(!s)return;
+    try{s.context.unconfigure()}finally{s.device.destroy();await s.device.lost}
+  }).catch(()=>{});await canary.close()}
   const page=await network.context.newPage();
   // Deterministic adversarial scheduling: only delay dispatch of the genuine
   // WASM Worker's step request. No mock engine, synthetic replies or fake FGM.

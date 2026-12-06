@@ -179,7 +179,7 @@ jobs:
       - name: Install pinned third-party WebGPU and Emscripten toolchains
         run: |
           sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers
+          sudo apt-get install -y mesa-vulkan-drivers xvfb xauth
           curl -fLsS --retry 3 https://github.com/gfx-rs/wgpu-native/releases/download/v29.0.1.1/wgpu-linux-x86_64-release.zip -o "$RUNNER_TEMP/wgpu.zip"
           echo "95a4d90c071005a98d03eab348beaa6b07e16eb00d1dcdb9f8348f75eb97ec5a  $RUNNER_TEMP/wgpu.zip" | sha256sum -c -
           unzip -q "$RUNNER_TEMP/wgpu.zip" -d "$RUNNER_TEMP/wgpu"
@@ -231,7 +231,7 @@ jobs:
           node --test tests/browser.test.mjs tests/renderer-session.browser.mjs
           node tests/renderer-session-wasm.browser.mjs build/pages-studio
           node tests/renderer-depth-oracle.browser.mjs
-          node tests/studio-s2a.browser.mjs build/pages-studio --catalog
+          FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog
           node tests/whole-novel-views.browser.mjs build/pages-studio
           node tests/r07-fitted-surface.browser.mjs build/pages-studio ../build/gpu/regenerator
           STUDIO_REVIEW_SITE=build/pages-studio node --test tests/studio-pages-live.test.mjs
