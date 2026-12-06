@@ -993,12 +993,20 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
   const device=await adapter.requestDevice();
-  let context,texture,uniform,closed=false,lost=false,configured=false,busy=false,stage="context";
+  let context,texture,uniform,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
+  device.addEventListener("uncapturederror",event=>{uncaptured=event.error?.message??"unknown GPU error"});
+  function gpuError(error){return (error?.message??String(error))+(lossDetail?" · "+lossDetail:"")+(uncaptured?" · "+uncaptured:"")}
   function dispose(){
     if(closed)return;closed=true;
-    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{device.destroy()}}}
+    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}
   }
-  void device.lost.then(()=>{if(closed)return;lost=true;try{dispose()}finally{onLoss?.()}});
+  void device.lost.then(info=>{
+    if(closed)return;
+    lost=true;lossDetail="E_MARS_GPU_LOST["+stage+"/"+info.reason+"]: "+info.message;
+    // During initialization/render the rejecting operation reports its stage.
+    // Notify only for an idle admitted session, never replace a primary error.
+    if(ready&&!busy){try{dispose()}finally{onLoss?.(lossDetail)}}
+  });
   try{
     context=canvas.getContext("webgpu");const format=api.getPreferredCanvasFormat();
     if(!context)throw Error("E_MARS_GPU_CONTEXT");
@@ -1024,28 +1032,32 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
         display:device.createBindGroup({layout:present.getBindGroupLayout(0),entries:[{binding:2,resource:view}]})};
     });
     if(closed||lost)throw Error("E_MARS_GPU_LOST");
+    ready=true;stage="idle";
     return {get lost(){return lost},adapter:{vendor:adapter.info?.vendor??"",architecture:adapter.info?.architecture??"",fallback:adapter.info?.isFallbackAdapter===true},
       dispose,async render(camera){
-        if(closed||lost)throw Error("E_MARS_GPU_LOST");
+        if(closed||lost)throw Error(gpuError("E_MARS_GPU_LOST"));
         if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
         const params=marsGpuCamera({...camera,width,height}),start=performance.now();busy=true;
         try{
+          stage="encode";
           await marsGpuChecked(device,async()=>{
             device.queue.writeBuffer(uniform,0,params);
             const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
             pass.setPipeline(compute);pass.setBindGroup(1,resources.input);
             pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
+            stage="canvas-texture";
             const render=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
               loadOp:"clear",storeOp:"store",clearValue:{r:0,g:0,b:0,a:1}}]});
             render.setPipeline(present);render.setBindGroup(0,resources.display);render.draw(3);render.end();
-            device.queue.submit([encoder.finish()]);await device.queue.onSubmittedWorkDone();
+            stage="submit";device.queue.submit([encoder.finish()]);
+            stage="queue-completion";await device.queue.onSubmittedWorkDone();
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
           return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start};
-        }catch(error){throw Error("E_MARS_GPU_RENDER: "+(error?.message??String(error)))}
-        finally{busy=false}
+        }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
+        finally{busy=false;if(!lost)stage="idle"}
       }};
-  }catch(error){dispose();throw Error("E_MARS_GPU_INIT["+stage+"]: "+(error?.message??String(error)))}
+  }catch(error){const detail=gpuError(error);dispose();throw Error("E_MARS_GPU_INIT["+stage+"]: "+detail)}
 }
 
 // R2 A: bounded declarative prototype profile. It is not a class recognizer.

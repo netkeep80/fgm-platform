@@ -2689,9 +2689,9 @@ u6Node("project-apply").addEventListener("click",()=>{
     gpuCanvas.setAttribute("aria-busy","true");gpuCanvas.dataset.state="RENDERING";
     try{
       if(!gpu){
-        const created=await createMarsMicroGpu(gpuCanvas,fit,()=>{
+        const created=await createMarsMicroGpu(gpuCanvas,fit,reason=>{
           if(generation!==gpuGeneration)return;
-          gpu=null;gpuFallback("устройство потеряно");
+          gpu=null;gpuFallback("устройство потеряно · "+reason);
         });
         if(generation!==gpuGeneration||mode!=="micro"||!autoGpu()||$("model-gallery").hidden){created.dispose();return;}
         gpu=created;
@@ -2811,7 +2811,8 @@ u6Node("project-apply").addEventListener("click",()=>{
   $("gallery-micro").addEventListener("click",()=>{
     if(!fit||entry.prototype.revision!=="mars27_r1")return;
     if(mode!=="micro"){yaw=Math.PI/4;pitch=1.2;zoom=10;pan=[.09375,-.09375,1.6875]}
-    gpuFailure="";mode="micro";schedule();
+    gpuFailure="";if(backend.value==="auto"){gpuCanvas.dataset.state="PENDING";delete gpuCanvas.dataset.error}
+    mode="micro";schedule();
   });
   backend.addEventListener("change",()=>{
     gpuFailure="";

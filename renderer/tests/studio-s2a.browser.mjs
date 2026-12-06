@@ -500,7 +500,11 @@ try{
       assert.equal(await canvas.getAttribute("aria-busy"),null);assert.equal(await digestFrame(),startFrame);
       console.log("STUDIO_R4A_MICRO_PREVIEW_PASS");
       // R4b.1 isolated compute research: same fixed profile, no production ABI.
-      const gpuMicro=await gallery.evaluate(async()=>{
+      const diagnostic=await network.context.newPage();
+      let gpuMicro;
+      try{
+        await diagnostic.goto(url);
+        gpuMicro=await diagnostic.evaluate(async()=>{
         const {agentShapes,publishedPrototypes,marsMicroRay,marsMicroPoint,marsMicroGpuShader:shader,marsGpuCamera}=await import("/r05-view.mjs");
         const shapes=agentShapes(publishedPrototypes[0].prototype),owners=["lower_plate","upper_plate","upright","stem"];
         const adapter=await navigator.gpu?.requestAdapter();if(!adapter)throw Error("R4B_NO_WEBGPU_ADAPTER");
@@ -607,8 +611,9 @@ try{
           for(let i=0;i<12;i++)if([212,156,79,255].every((v,c)=>uncertain[4*i+c]===v))amber++;
           return {info,counts,failures,maxDepth,maxNormal,benchmark:{rays:grid.length,hitCount,checksum,times:bench.times},
             direct:{compared:w*h,maxChannelError,directBad,amber}};
-        }finally{device.destroy();}
-      });
+        }finally{device.destroy();await device.lost;}
+        });
+      }finally{await diagnostic.close()}
       assert.deepEqual(gpuMicro.failures,[],JSON.stringify(gpuMicro));
       assert.equal(gpuMicro.counts["source/HIT"],443);assert.equal(gpuMicro.counts["source/MISS"],837);
       assert.equal(gpuMicro.counts["vertical/HIT"],64);assert.equal(gpuMicro.counts["oblique/HIT"],36);
@@ -669,10 +674,14 @@ try{
         assert.match(await gallery.locator("#gallery-detail").textContent(),/используется CPU/);
         assert.equal(await gpuCanvas.isVisible(),false);
       }finally{await gallery.evaluate(()=>{GPU.prototype.requestAdapter=globalThis.__r4bRequestAdapter;delete globalThis.__r4bRequestAdapter})}
+      // A deliberately retried real session must produce a new GPU frame.
+      await changeGpu(()=>gallery.locator("#gallery-micro").click());
+      assert.equal(await gpuCanvas.getAttribute("data-zoom"),"1");
+      assert.equal(await canvas.isVisible(),false);
       await change(()=>gallery.locator("#gallery-reset").click());
       assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
       assert.equal(await digestFrame(),startFrame);
-      console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64,ms1,ms10,ms100,deviceLoss:true,autoFallback:true,unavailableAdapter:true,singleMode:true}));
+      console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64,ms1,ms10,ms100,deviceLoss:true,autoFallback:true,unavailableAdapter:true,realRetry:true,singleMode:true}));
 
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
