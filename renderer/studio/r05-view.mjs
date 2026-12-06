@@ -782,22 +782,22 @@ function marsMicroFrame(image,fit,yaw,pitch,zoom,w,h,pan){
     const shade=source?Math.max(.7,Math.min(1.3,light/(.42+.58*.85))):light;
     return {status:"SYNTHESIZED",owner:hit.owner,micro:!!patch,sourceBase:source,rgb:base.map(v=>Math.max(0,Math.min(255,Math.round(v*shade+g.c))))};
   };
-  let y=0;
-  function row(){
-    if(y>=h)return false;
-    for(let x=0;x<w;x++){
-      const v=at(x,y);counts[v.status]=(counts[v.status]??0)+1;
+  let offset=0;
+  function step(limit){
+    const end=Math.min(w*h,offset+limit);
+    while(offset<end){
+      const v=at(offset%w,Math.floor(offset/w));counts[v.status]=(counts[v.status]??0)+1;
       if(v.micro)counts.micro=(counts.micro??0)+1;
       if(v.sourceBase)counts.sourceBase=(counts.sourceBase??0)+1;
-      data.set([...(v.rgb??surfaceColors[v.status]??surfaceColors.UNRESOLVED),255],4*(y*w+x));
+      data.set([...(v.rgb??surfaceColors[v.status]??surfaceColors.UNRESOLVED),255],4*offset++);
     }
-    y++;return y<h;
+    return offset<w*h;
   }
-  return {data,counts,at,width:w,height:h,levels,row};
+  return {data,counts,at,width:w,height:h,levels,step};
 }
 export function renderMarsMicro(image,fit,yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
   if(!marsMicroLevels(zoom))return {...renderObservedBuffer(image,fit,yaw,pitch,zoom,false,w,h,pan),levels:0};
-  const r=marsMicroFrame(image,fit,yaw,pitch,zoom,w,h,pan);while(r.row()){}return r;
+  const r=marsMicroFrame(image,fit,yaw,pitch,zoom,w,h,pan);while(r.step(w)){}return r;
 }
 export async function paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled){
   let r;
@@ -807,7 +807,7 @@ export async function paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled)
     let more=true;
     while(more){
       const start=performance.now();
-      do{if(cancelled())return null;more=r.row()}while(more&&performance.now()-start<12);
+      do{if(cancelled())return null;more=r.step(8)}while(more&&performance.now()-start<12);
       if(more)await new Promise(requestAnimationFrame);
     }
   }

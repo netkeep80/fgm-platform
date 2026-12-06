@@ -2675,10 +2675,18 @@ u6Node("project-apply").addEventListener("click",()=>{
     if(micro){
       detail.textContent="Эксперимент MARS27: расчёт микрорельефа; прежний кадр до завершения.";
       canvas.setAttribute("aria-busy","true");
-      const result=await paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled);
+      let result;
+      try{result=await paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled)}
+      catch(error){
+        if(!cancelled()){
+          canvas.removeAttribute("aria-busy");detail.textContent="Эксперимент не выполнен: "+error.message+" · показан прежний кадр";
+        }
+        return;
+      }
       if(!result||cancelled())return;
       canvas.dataset.detail=String(result.levels);canvas.dataset.microPixels=String(result.counts.micro??0);
-      detail.textContent="Эксперимент MARS27 · уровень "+result.levels+"/3 · синтезированный рельеф и цвет · сравнение/FGM только R1";
+      detail.textContent=result.levels===0?"Эксперимент MARS27 · уровень 0/3 · исходный вид R1":
+        "Эксперимент MARS27 · уровень "+result.levels+"/3 · синтезированный рельеф и цвет · неразрешённых лучей: "+(result.counts.UNRESOLVED??0)+" · сравнение/FGM только R1";
     }else{
       delete canvas.dataset.detail;delete canvas.dataset.microPixels;
       if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
