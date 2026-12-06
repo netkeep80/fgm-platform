@@ -993,7 +993,7 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
   const device=await adapter.requestDevice();
-  let context,texture,uniform,closed=false,lost=false,configured=false,busy=false;
+  let context,texture,uniform,closed=false,lost=false,configured=false,busy=false,stage="context";
   function dispose(){
     if(closed)return;closed=true;
     try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{device.destroy()}}}
@@ -1002,27 +1002,26 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   try{
     context=canvas.getContext("webgpu");const format=api.getPreferredCanvasFormat();
     if(!context)throw Error("E_MARS_GPU_CONTEXT");
+    stage="shader";
     const module=device.createShaderModule({code:marsMicroGpuShader}),report=await module.getCompilationInfo();
     const errors=report.messages.filter(m=>m.type==="error");
     if(errors.length)throw Error(errors.map(m=>m.lineNum+": "+m.message).join("\n"));
-    const frameLayout=device.createBindGroupLayout({entries:[
-      {binding:0,visibility:GPUShaderStage.COMPUTE,buffer:{type:"uniform",minBindingSize:64}},
-      {binding:1,visibility:GPUShaderStage.COMPUTE,storageTexture:{access:"write-only",format:"rgba8unorm"}}]});
-    const empty=device.createBindGroupLayout({entries:[]});
-    const displayLayout=device.createBindGroupLayout({entries:[{binding:2,visibility:GPUShaderStage.FRAGMENT,texture:{sampleType:"float"}}]});
-    const compute=await device.createComputePipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[empty,frameLayout]}),
-      compute:{module,entryPoint:"frame"}});
-    const present=await device.createRenderPipelineAsync({layout:device.createPipelineLayout({bindGroupLayouts:[displayLayout]}),
+    // Same auto layout as the successful diagnostic frame entry. No unused
+    // bind group or parallel hand-maintained declaration of shader bindings.
+    stage="compute-pipeline";
+    const compute=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"frame"}});
+    stage="display-pipeline";
+    const present=await device.createRenderPipelineAsync({layout:"auto",
       vertex:{module,entryPoint:"displayVertex"},fragment:{module,entryPoint:"displayFragment",targets:[{format}]},primitive:{topology:"triangle-list"}});
     if(closed||lost)throw Error("E_MARS_GPU_LOST");
+    stage="resources";
     const resources=await marsGpuChecked(device,()=>{
       uniform=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
       texture=device.createTexture({size:[width,height],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING});
       context.configure({device,format,alphaMode:"opaque"});configured=true;
       const view=texture.createView();
-      return {input:device.createBindGroup({layout:frameLayout,entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}]}),
-        blank:device.createBindGroup({layout:empty,entries:[]}),
-        display:device.createBindGroup({layout:displayLayout,entries:[{binding:2,resource:view}]})};
+      return {input:device.createBindGroup({layout:compute.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}]}),
+        display:device.createBindGroup({layout:present.getBindGroupLayout(0),entries:[{binding:2,resource:view}]})};
     });
     if(closed||lost)throw Error("E_MARS_GPU_LOST");
     return {get lost(){return lost},adapter:{vendor:adapter.info?.vendor??"",architecture:adapter.info?.architecture??"",fallback:adapter.info?.isFallbackAdapter===true},
@@ -1034,7 +1033,7 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
           await marsGpuChecked(device,async()=>{
             device.queue.writeBuffer(uniform,0,params);
             const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
-            pass.setPipeline(compute);pass.setBindGroup(0,resources.blank);pass.setBindGroup(1,resources.input);
+            pass.setPipeline(compute);pass.setBindGroup(1,resources.input);
             pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
             const render=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
               loadOp:"clear",storeOp:"store",clearValue:{r:0,g:0,b:0,a:1}}]});
@@ -1043,9 +1042,10 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
           return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start};
-        }finally{busy=false}
+        }catch(error){throw Error("E_MARS_GPU_RENDER: "+(error?.message??String(error)))}
+        finally{busy=false}
       }};
-  }catch(error){dispose();throw error}
+  }catch(error){dispose();throw Error("E_MARS_GPU_INIT["+stage+"]: "+(error?.message??String(error)))}
 }
 
 // R2 A: bounded declarative prototype profile. It is not a class recognizer.

@@ -2676,6 +2676,7 @@ u6Node("project-apply").addEventListener("click",()=>{
   function queueDraw(){if(!queued){queued=true;requestAnimationFrame(draw)}}
   function gpuFallback(reason){
     gpuFailure=reason;stopGpu();gpuCanvas.removeAttribute("aria-busy");gpuCanvas.dataset.state="ERROR";
+    gpuCanvas.dataset.error=reason;renderInfo.textContent="CPU · причина: "+reason;
     if(mode==="micro"&&backend.value==="auto"&&!$("model-gallery").hidden)schedule();
   }
   async function drawGpu(token,detail,cancelled){
@@ -2700,7 +2701,7 @@ u6Node("project-apply").addEventListener("click",()=>{
       const result=await gpu.render({yaw,pitch,zoom,pan});
       if(cancelled())return;
       gpuCanvas.hidden=false;canvas.hidden=true;
-      gpuCanvas.dataset.state="READY";gpuCanvas.dataset.mode="micro";gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.detail=String(result.levels);
+      gpuCanvas.dataset.state="READY";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode="micro";gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.detail=String(result.levels);
       gpuCanvas.dataset.zoom=String(zoom);gpuCanvas.dataset.uniformBytes=String(result.uniformBytes);
       gpuCanvas.dataset.ms=String(result.ms);gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
       $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";$("gallery-comparison-labels").hidden=true;

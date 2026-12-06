@@ -626,7 +626,7 @@ try{
           const c=document.querySelector("#gallery-gpu-preview");
           return Number(c.dataset.frame||0)>old||c.dataset.state==="ERROR";
         },n,{timeout:60000});
-        assert.equal(await gpuCanvas.getAttribute("data-state"),"READY",await gallery.locator("#gallery-detail").textContent());
+        assert.equal(await gpuCanvas.getAttribute("data-state"),"READY",(await gpuCanvas.getAttribute("data-error"))??(await gallery.locator("#gallery-render-info").textContent()));
       };
       await chooseBackend("auto");
       await changeGpu(()=>gallery.locator("#gallery-micro").click());
