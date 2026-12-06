@@ -1,6 +1,6 @@
 // R02/R03/R04/R05/R06/C05 execute in pinned WASM.
 import { syntheticFixture } from "./synthetic.mjs";
-import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical } from "./r05-view.mjs";
+import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage } from "./r05-view.mjs";
 import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker, verifyCatalogThumbnails, paintCatalogSprite } from "./ufo-catalog.mjs";
 const CORE = "ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const MAX = 4 * 1024 * 1024, CHUNK = 16384;
@@ -2658,3 +2658,106 @@ u6Node("project-apply").addEventListener("click",()=>{
   u6Node("u5-view-choice").value=p.presentation.viewport;
   u6Node("u5-view-choice").dispatchEvent(new Event("change",{bubbles:true}));
 });
+
+// Published reconstruction review: isolated from Source/Whole lifecycle.
+// A single local directory selection binds the same native observation used by the agent.
+(()=>{
+  const select=$("gallery-select"),canvas=$("gallery-preview"),ctx=canvas.getContext("2d");
+  const status=$("gallery-status"),rev=$("gallery-revision"),files=$("gallery-directory");
+  let entry=null,fit=null,image=null,comparison=null,model=null,folder=null,controller=null,worker=null,epoch=0;
+  let yaw=Math.PI/4,pitch=Math.asin(1/Math.sqrt(3)),zoom=1,pan=[0,0,0],drag=null,mode="3d",queued=false;
+  for(const item of publishedPrototypes)select.add(new Option(item.label+" · "+item.revisionLabel,item.prototype.revision));
+  function draw(){
+    queued=false;if($("model-gallery").hidden||!fit)return;
+    if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
+    else paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,mode==="origin",pan);
+    $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";canvas.dataset.zoom=String(zoom);
+    canvas.dataset.mode=mode;canvas.dataset.revision=entry.prototype.revision;
+    canvas.dataset.frame=String(Number(canvas.dataset.frame||0)+1);
+    $("gallery-comparison-labels").hidden=mode!=="compare";
+  }
+  function schedule(){if(!queued){queued=true;requestAnimationFrame(draw)}}
+  function resetView(){yaw=Math.PI/4;pitch=Math.asin(1/Math.sqrt(3));zoom=1;pan=[0,0,0];mode="3d";schedule()}
+  function neutral(){
+    image=null;comparison=null;model=null;fit={shapes:agentShapes(entry.prototype)};
+    $("gallery-original").hidden=true;$("gallery-metrics").textContent="Оригинальные данные не загружены.";
+    $("gallery-compare").disabled=true;$("gallery-origin").disabled=true;
+    $("gallery-export").disabled=true;
+    status.dataset.state="GEOMETRY";status.textContent="Геометрия · для исходного цвета выберите папку UFO";
+    resetView();
+  }
+  function cancel(){epoch++;controller?.abort();worker?.terminate();controller=null;worker=null}
+  async function bind(){
+    cancel();neutral();if(!folder)return;
+    const token=epoch,item=entry;controller=new AbortController();const signal=controller.signal;
+    let localWorker=null;
+    try{
+      status.dataset.state="LOADING";status.textContent="Проверка локальных ресурсов…";
+      const {index}=indexGameFolder(folder);
+      const suffix="MAPS/"+item.map+".MAP";
+      const roots=[...index.keys()].filter(p=>p.toUpperCase().endsWith("/"+suffix)||p.toUpperCase()===suffix);
+      if(roots.length!==1)throw Error("E_GALLERY_MAP");
+      const root=roots[0].slice(0,-suffix.length).toUpperCase();
+      const local=path=>{const hits=[...index.keys()].filter(p=>p.toUpperCase()===root+path);if(hits.length!==1)throw Error("E_GALLERY_SOURCE");return resolveFile(index,hits[0])};
+      const dataset=item.prototype.source.dataset_label;
+      const inputs=new Map([["map",local(suffix)],["loft",local("GEODATA/LOFTEMPS.DAT")],
+        ["palette",local("GEODATA/PALETTES.DAT")],["pck",local("TERRAIN/"+dataset+".PCK")],["tab",local("TERRAIN/"+dataset+".TAB")]]);
+      const datasets=item.datasets.map((id,i)=>{const file="ds"+i;inputs.set(file,local("TERRAIN/"+id+".MCD"));return {id,file}});
+      checkInputSizes(inputs);
+      const current=()=>{if(token!==epoch||signal.aborted)throw Error("E_STUDIO_CANCELLED")};
+      localWorker=new Worker("./engine/worker.mjs",{type:"module"});worker=localWorker;
+      const call=connection(localWorker,signal);await call({action:"clear"});
+      for(const [file,input] of inputs){const bytes=new Uint8Array(await input.arrayBuffer());current();
+        for(let offset=0;offset<bytes.length;offset+=CHUNK){await call({action:"append",file,offset,hex:hex(bytes.subarray(offset,offset+CHUNK))});current()}}
+      const spec={algorithm:"r06-cell/1",coreRevision:CORE,budget:6144,
+        sourceBindings:{map:"map",loft:"loft",datasets,sprite:{dataset,pck:"pck",tab:"tab",palette:"palette"}},
+        parameters:{tile:item.tile,part:item.prototype.source.part,material:"stone",frameSlot:item.frameSlot,tabBits:item.tabBits,paletteIndex:item.prototype.source.palette_index}};
+      const start=await call({action:"start",spec});current();if(start.state!=="RUNNING")throw Error("E_STUDIO_STATE");
+      const step=await call({action:"step",runId:start.runId});current();if(step.state!=="COMPLETED")throw Error("E_STUDIO_STATE");
+      const end=await call({action:"finalize",runId:start.runId});current();if(end.state!=="COMPLETED")throw Error("E_STUDIO_STATE");
+      const {report,visual}=await verifyPack(end.result,item.tile);current();
+      const nextFit=fitAgentPrototype(visual,report,item.prototype),nextComparison=surfaceComparison(visual,nextFit);
+      const proof=JSON.parse(end.result.proof);
+      const nextModel=await agentPrototypePackage(nextFit,proof.r05_visual_sha256,proof.model_sha256);
+      current();image=visual;fit=nextFit;comparison=nextComparison;model=nextModel;
+      $("gallery-export").disabled=false;
+      status.dataset.state="READY";status.textContent="Исходный цвет · задняя сторона предположительна";
+      $("gallery-compare").disabled=false;$("gallery-origin").disabled=false;
+      $("gallery-metrics").textContent=JSON.stringify({revision:item.prototype.revision,IoU:fit.score.common/fit.score.union,...comparison.counts,fullRgbError:comparison.newError},null,2);
+      paintCatalogSprite($("gallery-original"),{indices:visual.indices,palette:visual.sprite.palette_rgb8});
+      resetView();
+    }catch(error){if(token===epoch){neutral();status.dataset.state="ERROR";status.textContent="Цвет не привязан: "+error.message+". 3D-форма доступна."}}
+    finally{localWorker?.terminate();if(token===epoch){worker=null;controller=null}}
+  }
+  function choose(){entry=publishedPrototypes.find(p=>p.prototype.revision===select.value)||publishedPrototypes[0];if(!entry)return;
+    select.value=entry.prototype.revision;rev.textContent=entry.revisionLabel+" · "+entry.prototype.revision;void bind()}
+  function route(){const on=location.hash==="#models";document.body.dataset.gallery=String(on);$("model-gallery").hidden=!on;if(on){if(!entry)choose();else schedule()}}
+  select.addEventListener("change",choose);files.addEventListener("change",()=>{folder=files.files.length?[...files.files]:null;void bind()});
+  $("gallery-3d").addEventListener("click",()=>{mode="3d";schedule()});
+  $("gallery-compare").addEventListener("click",()=>{if(image){mode="compare";schedule()}});
+  $("gallery-origin").addEventListener("click",()=>{if(image){mode="origin";schedule()}});
+  $("gallery-reset").addEventListener("click",resetView);
+  $("gallery-export").addEventListener("click",()=>{
+    if(!model)return;
+    const url=URL.createObjectURL(new Blob([model],{type:"application/json"})),a=document.createElement("a");
+    a.href=url;a.download=entry.prototype.revision+".fgm.json";a.click();setTimeout(()=>URL.revokeObjectURL(url),500);
+  });
+  const point=e=>{const b=canvas.getBoundingClientRect();return [(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height]};
+  const scale=(f,at=[.5,.5])=>{
+    if(!fit)return;
+    const next=Math.max(.3,Math.min(100,zoom*f));pan=galleryPan(fit,yaw,pitch,zoom,next,pan,at,at);
+    zoom=next;mode="3d";schedule();
+  };
+  $("gallery-minus").addEventListener("click",()=>scale(.8));$("gallery-plus").addEventListener("click",()=>scale(1.25));
+  $("gallery-10x").addEventListener("click",()=>scale(10/zoom));$("gallery-100x").addEventListener("click",()=>scale(100/zoom));
+  canvas.addEventListener("contextmenu",e=>e.preventDefault());
+  canvas.addEventListener("pointerdown",e=>{if(mode==="compare"||!fit)return;drag={x:e.clientX,y:e.clientY,point:point(e),pan:e.shiftKey||e.button===2};canvas.setPointerCapture(e.pointerId)});
+  canvas.addEventListener("pointermove",e=>{if(!drag)return;
+    if(drag.pan)pan=galleryPan(fit,yaw,pitch,zoom,zoom,pan,drag.point,point(e));
+    else{yaw+=(e.clientX-drag.x)*.012;pitch=Math.max(-1.5,Math.min(1.5,pitch+(e.clientY-drag.y)*.012))}
+    drag={...drag,x:e.clientX,y:e.clientY,point:point(e)};schedule();
+  });
+  for(const event of ["pointerup","pointercancel","lostpointercapture"])canvas.addEventListener(event,()=>{drag=null});
+  canvas.addEventListener("wheel",e=>{e.preventDefault();scale(e.deltaY>0?1/1.2:1.2,point(e))},{passive:false});
+  window.addEventListener("hashchange",route);route();
+})();
