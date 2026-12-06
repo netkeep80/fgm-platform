@@ -2684,10 +2684,11 @@ u6Node("project-apply").addEventListener("click",()=>{
           gpu=null;showCpu();gpuCanvas.removeAttribute("aria-busy");gpuCanvas.dataset.state="ERROR";
           if(mode==="gpu")detail.textContent="WebGPU: устройство потеряно. Выберите CPU или повторите GPU.";
         });
-        if(generation!==gpuGeneration||cancelled()){created.dispose();return;}
+        if(generation!==gpuGeneration||mode!=="gpu"||$("model-gallery").hidden){created.dispose();return;}
         gpu=created;
       }
       if(cancelled())return;
+      gpuCanvas.hidden=false;canvas.hidden=true;
       const result=await gpu.render({yaw,pitch,zoom,pan});
       if(cancelled())return;
       gpuCanvas.hidden=false;canvas.hidden=true;

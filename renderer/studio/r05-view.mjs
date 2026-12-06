@@ -992,11 +992,15 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   marsGpuCamera({yaw:0,pitch:0,zoom:1,width,height});
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
-  const device=await adapter.requestDevice(),context=canvas.getContext("webgpu"),format=api.getPreferredCanvasFormat();
-  let texture,uniform,closed=false,lost=false,configured=false,busy=false;
-  function dispose(){if(closed)return;closed=true;texture?.destroy();uniform?.destroy();if(configured)context?.unconfigure();device.destroy()}
-  void device.lost.then(()=>{if(closed)return;lost=true;dispose();onLoss?.()});
+  const device=await adapter.requestDevice();
+  let context,texture,uniform,closed=false,lost=false,configured=false,busy=false;
+  function dispose(){
+    if(closed)return;closed=true;
+    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{device.destroy()}}}
+  }
+  void device.lost.then(()=>{if(closed)return;lost=true;try{dispose()}finally{onLoss?.()}});
   try{
+    context=canvas.getContext("webgpu");const format=api.getPreferredCanvasFormat();
     if(!context)throw Error("E_MARS_GPU_CONTEXT");
     const module=device.createShaderModule({code:marsMicroGpuShader}),report=await module.getCompilationInfo();
     const errors=report.messages.filter(m=>m.type==="error");

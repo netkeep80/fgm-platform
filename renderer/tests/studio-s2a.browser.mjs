@@ -442,6 +442,14 @@ try{
     console.log("STUDIO_G1_R02_OCCURRENCE_RECIPE_PASS");
     const gallery=await network.context.newPage();
     try{
+      await gallery.addInitScript(()=>{
+        if(globalThis.GPUAdapter?.prototype){
+          const original=GPUAdapter.prototype.requestDevice;
+          GPUAdapter.prototype.requestDevice=async function(...args){
+            const device=await original.apply(this,args);globalThis.__r4bGalleryDevice=device;return device;
+          };
+        }
+      });
       const canvas=gallery.locator("#gallery-preview");
       const waitFrame=async(old)=>gallery.waitForFunction(n=>Number(document.querySelector("#gallery-preview").dataset.frame)>n,old);
       const frame=()=>canvas.evaluate(c=>Number(c.dataset.frame||0));
@@ -553,7 +561,42 @@ try{
           for(let y=0;y<210;y++)for(let x=0;x<280;x++)grid.push({o:[12.375+(x+.5-140)*.002,11.875+(y+.5-105)*.002,30],d:[0,0,-1],n:3});
           const bench=await run(grid,8);let hitCount=0,checksum=0;
           for(let i=0;i<grid.length;i++){if(bench.out[i*12+2]===1)hitCount++;checksum+=bench.out[i*12+8];}
-          return {info,counts,failures,maxDepth,maxNormal,benchmark:{rays:grid.length,hitCount,checksum,times:bench.times}};
+          // Diagnostic copy only; the application frame has no COPY_SRC.
+          const directPipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"frame"}});
+          async function direct(params,w,h){
+            const stride=Math.ceil(w*4/256)*256;
+            const uniform=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+            const tex=device.createTexture({size:[w,h],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
+            const read=device.createBuffer({size:stride*h,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+            try{
+              device.queue.writeBuffer(uniform,0,params);
+              const bind=device.createBindGroup({layout:directPipeline.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:tex.createView()}]});
+              const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(directPipeline);pass.setBindGroup(1,bind);
+              pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
+              enc.copyTextureToBuffer({texture:tex},{buffer:read,bytesPerRow:stride},{width:w,height:h});device.queue.submit([enc.finish()]);
+              await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange()),out=new Uint8Array(w*h*4);
+              for(let y=0;y<h;y++)out.set(raw.subarray(y*stride,y*stride+w*4),y*w*4);
+              read.unmap();return out;
+            }finally{read.destroy();tex.destroy();uniform.destroy()}
+          }
+          const w=40,h=30,params=marsGpuCamera({yaw:Math.PI/4,pitch:1.2,zoom:100,pan:[.09375,-.09375,1.6875],width:w,height:h});
+          const cameraRays=[],f=Math.fround;
+          for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+            const o=[0,1,2].map(i=>f(f(params[i]+f(x*params[4+i]))+f(y*params[8+i])));
+            cameraRays.push({o,d:Array.from(params.subarray(12,15)),n:params[3]});
+          }
+          const rgba=await direct(params,w,h),diagnostic=await run(cameraRays,1);
+          let maxChannelError=0,directBad=0;
+          for(let i=0;i<w*h;i++){
+            const v=diagnostic.out.subarray(i*12,i*12+12);
+            const expected=v[2]===2?[212,156,79,255]:Array.from(v.subarray(8,12),Math.round);
+            for(let c=0;c<4;c++){const e=Math.abs(rgba[4*i+c]-expected[c]);maxChannelError=Math.max(maxChannelError,e);if(e>1)directBad++;}
+          }
+          const reverse=new Float32Array([30,10.875+.5/6,9.626,3,0,1/6,0,0,0,0,0,0,-1,0,0,0]);
+          const uncertain=await direct(reverse,12,1);let amber=0;
+          for(let i=0;i<12;i++)if([212,156,79,255].every((v,c)=>uncertain[4*i+c]===v))amber++;
+          return {info,counts,failures,maxDepth,maxNormal,benchmark:{rays:grid.length,hitCount,checksum,times:bench.times},
+            direct:{compared:w*h,maxChannelError,directBad,amber}};
         }finally{device.destroy();}
       });
       assert.deepEqual(gpuMicro.failures,[],JSON.stringify(gpuMicro));
@@ -561,6 +604,8 @@ try{
       assert.equal(gpuMicro.counts["vertical/HIT"],64);assert.equal(gpuMicro.counts["oblique/HIT"],36);
       assert.equal(gpuMicro.counts["reverse/UNRESOLVED"],12);assert.equal(gpuMicro.counts["tangent/UNRESOLVED"],1);
       assert.equal(gpuMicro.benchmark.hitCount,58800);
+      assert.equal(gpuMicro.direct.compared,1200);assert.equal(gpuMicro.direct.directBad,0,JSON.stringify(gpuMicro.direct));
+      assert.equal(gpuMicro.direct.amber,12,JSON.stringify(gpuMicro.direct));
       console.log("STUDIO_R4B_WEBGPU_COMPUTE_RESEARCH_PASS",JSON.stringify(gpuMicro));
       // Actual direct GPU canvas, no frame readback in the application.
       const gpuCanvas=gallery.locator("#gallery-gpu-preview");
@@ -576,10 +621,10 @@ try{
       await changeGpu(()=>gallery.locator("#gallery-gpu").click());
       assert.equal(await gpuCanvas.isVisible(),true);assert.equal(await canvas.isVisible(),false);
       assert.equal(await gpuCanvas.getAttribute("data-detail"),"2");assert.equal(await gpuCanvas.getAttribute("data-uniform-bytes"),"64");
-      const shot10=await gpuCanvas.screenshot();
+      const shot10=await gpuCanvas.screenshot(),ms10=Number(await gpuCanvas.getAttribute("data-ms"));
       await changeGpu(()=>gallery.locator("#gallery-100x").click());
       assert.equal(await gpuCanvas.getAttribute("data-detail"),"3");
-      const shot100=await gpuCanvas.screenshot();assert.notDeepEqual(shot100,shot10);
+      const shot100=await gpuCanvas.screenshot(),ms100=Number(await gpuCanvas.getAttribute("data-ms"));assert.notDeepEqual(shot100,shot10);
       // Read only a test screenshot (never application readback).
       const colours=await gallery.evaluate(async(bytes)=>{
         const bitmap=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
@@ -591,10 +636,16 @@ try{
       },Array.from(shot100));
       assert.ok(colours>10,"GPU screenshot must contain visible shaded detail: "+colours);
       await changeGpu(()=>gallery.locator("#gallery-1x").click());assert.equal(await gpuCanvas.getAttribute("data-detail"),"0");
+      const ms1=Number(await gpuCanvas.getAttribute("data-ms"));
+      await gallery.evaluate(()=>globalThis.__r4bGalleryDevice.destroy());
+      await gallery.waitForFunction(()=>document.querySelector("#gallery-gpu-preview").dataset.state==="ERROR");
+      assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
+      assert.match(await gallery.locator("#gallery-detail").textContent(),/устройство потеряно/);
+      assert.equal(await gallery.locator("#gallery-export").isDisabled(),true);
       await change(()=>gallery.locator("#gallery-reset").click());
       assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
       assert.equal(await digestFrame(),startFrame);
-      console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64}));
+      console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64,ms1,ms10,ms100,deviceLoss:true}));
 
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
