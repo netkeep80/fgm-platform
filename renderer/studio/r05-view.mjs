@@ -602,6 +602,155 @@ export function paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,provenance=fal
   return (x,y)=>rendered.at(Math.floor(x*w/ctx.canvas.width),Math.floor(y*h/ctx.canvas.height));
 }
 
+// R4a: bounded, explicitly synthetic MARS27 preview. No change to R1 or export.
+function makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval,intervalTracer,UNKNOWN,MISS}){
+  const X=11.375,Y=10.875,Z=9.625,amplitudes=[1/16,1/64,1/256],colors=[8,2,.5];
+  const B=t=>16*t*t*(1-t)*(1-t),B1=t=>32*t*(1-t)*(1-2*t);
+  const mid=a=>(a[0]+a[1])/2;
+  const bound=n=>amplitudes.slice(0,n).reduce((a,b)=>a+b,0);
+  function point(x,y,n){
+    let h=0,hx=0,hy=0,c=0;
+    if(x<=X||x>=X+2||y<=Y||y>=Y+2)return {h,hx,hy,c};
+    for(let k=0;k<n;k++){
+      const s=2**k,a=(x-X)*s,b=(y-Y)*s,i=Math.floor(a),j=Math.floor(b);
+      const u=a-i,v=b-j,bu=B(u),bv=B(v),pu=bu*(2*u-1),pv=bv*(2*v-1),sg=(i+j+k)%2?-1:1;
+      h+=sg*amplitudes[k]*pu*bv;hx+=sg*amplitudes[k]*s*(B1(u)*(2*u-1)+2*bu)*bv;
+      hy+=sg*amplitudes[k]*s*pu*B1(v);c+=sg*colors[k]*bu*pv;
+    }
+    return {h,hx,hy,c};
+  }
+  function height(x,y,n){
+    let h=exact(0);
+    for(let k=0;k<n;k++){
+      const s=2**k,a=mul(sub(x,exact(X)),exact(s)),b=mul(sub(y,exact(Y)),exact(s)),m=2*s,A=amplitudes[k];
+      if(a[1]<0||b[1]<0||a[0]>m||b[0]>m)continue;
+      const i=Math.max(0,Math.floor(a[0])),j=Math.max(0,Math.floor(b[0]));
+      const I=Math.min(m-1,Math.floor(a[1])),J=Math.min(m-1,Math.floor(b[1]));
+      if(i>I||j>J)continue;
+      let v=a[0]<=0||b[0]<=0||a[1]>=m||b[1]>=m?[0,0]:null;
+      if((I-i+1)*(J-j+1)>4){h=add(h,[-A,A]);continue}
+      const bump=t=>mul(exact(16),mul(sq(t),sq(sub(exact(1),t))));
+      for(let u=i;u<=I;u++)for(let w=j;w<=J;w++){
+        const aa=sub(a,exact(u)),bb=sub(b,exact(w));
+        const p=[Math.max(0,aa[0]),Math.min(1,aa[1])],q=[Math.max(0,bb[0]),Math.min(1,bb[1])];
+        if(p[0]>p[1]||q[0]>q[1])continue;
+        const row=mul(exact((u+w+k)%2?-A:A),mul(mul(bump(p),sub(mul(exact(2),p),exact(1))),bump(q)));
+        v=v?[Math.min(v[0],row[0]),Math.max(v[1],row[1])]:row;
+      }
+      if(v)h=add(h,[Math.max(-A,v[0]),Math.min(A,v[1])]);
+    }
+    return h;
+  }
+  // Forward ray interval conservatively containing every point in a closed box.
+  function boxRange(o,d,lo,hi){
+    let l=0,h=1024;
+    for(let k=0;k<3;k++){
+      if(d[k]===0){if(o[k]<lo[k]||o[k]>hi[k])return null;continue}
+      const a=div(sub(exact(lo[k]),exact(o[k])),exact(d[k])),b=div(sub(exact(hi[k]),exact(o[k])),exact(d[k]));
+      l=Math.max(l,Math.min(a[0],b[0]));h=Math.min(h,Math.max(a[1],b[1]));
+      if(l>h)return null;
+    }
+    return [l,h];
+  }
+  const pos=(o,d,t)=>o.map((v,i)=>add(exact(v),mul(exact(d[i]),t)));
+  const top=(o,d,t,n)=>{const p=pos(o,d,t);return sub(sub(p[2],exact(Z)),height(p[0],p[1],n))};
+  function upper(shapes,o,d,n,index){
+    const s=shapes[index],lo=s.center[2]-s.clip,H=bound(n);
+    const sphere=p=>sub(sum(p.map((v,i)=>sq(sub(v,exact(s.center[i]))))),exact(s.radius*s.radius));
+    const cs=t=>{
+      const p=pos(o,d,t),a=sphere(p),b=sub(exact(lo),p[2]);
+      if(a[0]>0||b[0]>0)return [a,b,[1,1]];
+      return [a,b,sub(sub(p[2],exact(Z)),height(p[0],p[1],n))];
+    };
+    const classify=t=>{const c=cs(t);return c.some(v=>v[0]>0)?1:c.every(v=>v[1]<0)?-1:0};
+    const emit=t=>{
+      const p=pos(o,d,t),c=cs(t);
+      const active=c.map((v,j)=>({v,j})).filter(({j})=>c.every((v,k)=>k===j||v[1]<0));
+      if(active.length!==1)return UNKNOWN;
+      const j=active[0].j;
+      if(j===0)return {status:"HIT",t,owner:index,p};
+      return {status:"HIT",t,owner:index,p,axis:2,sign:j===1?-1:1,micro:j===2};
+    };
+    // Monotone downward graph: a numerical estimate is only a proposal.
+    // Accept only after strict interval signs and sphere/lower containment.
+    const slope=amplitudes.slice(0,n).reduce((a,b,k)=>a+b*2**k,0);
+    if(d[2]<-slope*(6*Math.abs(d[0])+4*Math.abs(d[1]))&&o[2]>Z+H){
+      let t=(Z-o[2])/d[2];
+      for(let i=0;i<8;i++){
+        const p=o.map((v,j)=>v+d[j]*t),g=point(p[0],p[1],n);
+        const dt=(p[2]-Z-g.h)/(d[2]-g.hx*d[0]-g.hy*d[1]);t-=dt;
+        if(Math.abs(dt)<1e-8)break;
+      }
+      const e=2**-19,bracket=[t-e,t+e],p=pos(o,d,bracket);
+      if(bracket[0]>0&&sphere(p)[1]<0&&p[2][0]>lo&&top(o,d,exact(bracket[0]),n)[0]>0&&top(o,d,exact(bracket[1]),n)[1]<0)
+        return {status:"HIT",t:bracket,owner:index,p,axis:2,sign:1,micro:true};
+    }
+    const aabb=boxRange(o,d,[s.center[0]-s.radius,s.center[1]-s.radius,lo],[s.center[0]+s.radius,s.center[1]+s.radius,Z+H]);
+    if(!aabb)return MISS;
+    if(classify([0,0])!==1)return UNKNOWN;
+    const eps=2**-20,limit=1200,todo=[aabb];let count=0;
+    while(todo.length){
+      if(++count>limit)return UNKNOWN;
+      const [a,b]=todo.pop();if(classify([a,b])===1)continue;
+      if(b-a>eps){const m=(a+b)/2;if(!(a<m&&m<b))return UNKNOWN;todo.push([m,b],[a,m]);continue}
+      for(let k=1;k<=8;k++){
+        const c=Math.min(aabb[1],a+k*eps);
+        if(c>a&&classify([c,c])===-1)return emit([a,c]);
+      }
+      return UNKNOWN;
+    }
+    return MISS;
+  }
+  function tracer(shapes,d,n){
+    const ordinary=intervalTracer(shapes,d),index=shapes.findIndex(s=>s.id==="upper_plate");
+    const H=bound(n);
+    if(!n||index<0)return ordinary;
+    const others=shapes.map((_,i)=>i).filter(i=>i!==index);
+    return o=>{
+      const patch=boxRange(o,d,[X,Y,Z-H],[X+2,Y+2,Z+H]);
+      if(!patch)return ordinary(o);
+      const baseline=ordinary(o);
+      if(baseline.status==="HIT"&&baseline.t[1]<patch[0])return baseline;
+      const a=upper(shapes,o,d,n,index),b=firstInterval(shapes,o.map(exact),d,others);
+      if(a.status==="UNRESOLVED"||b.status==="UNRESOLVED")return UNKNOWN;
+      if(a.status==="MISS")return b;if(b.status==="MISS")return a;
+      if(a.t[1]<b.t[0])return a;if(b.t[1]<a.t[0])return b;
+      return UNKNOWN;
+    };
+  }
+  return {point,height,tracer};
+}
+const microKernel=makeMicro({exact,widen,add,sub,mul,div,sq,sum,intervalHit,firstInterval,intervalTracer,UNKNOWN,MISS});
+export const marsMicroPoint=microKernel.point;
+export const marsMicroRay=(shapes,o,d,levels)=>microKernel.tracer(shapes,d,levels)(o);
+export function marsMicroLevels(zoom){return zoom<3?0:zoom<30?2:3}
+export function renderMarsMicro(image,fit,yaw,pitch,zoom,w=112,h=84,pan=[0,0,0]){
+  const levels=marsMicroLevels(zoom),camera=surfaceCamera(fit,yaw,pitch,zoom,w,h,pan);
+  if(!levels)return {...renderObservedBuffer(image,fit,yaw,pitch,zoom,false,w,h,pan),levels};
+  const trace=microKernel.tracer(fit.shapes,camera(0,0).d,levels),data=new Uint8ClampedArray(w*h*4),counts={};
+  const at=(x,y)=>{
+    const hit=trace(camera(x,y).o);
+    if(hit.status!=="HIT")return {status:hit.status};
+    const s=fit.shapes[hit.owner],p=hit.p.map(v=>(v[0]+v[1])/2),g=hit.micro?microKernel.point(p[0],p[1],levels):{hx:0,hy:0,c:0};
+    let n=hit.micro?[-g.hx,-g.hy,1]:hit.axis!==undefined?[0,1,2].map(i=>i===hit.axis?hit.sign:0):p.map((v,i)=>v-s.center[i]);
+    const len=Math.hypot(...n);n=n.map(v=>v/len);
+    const light=.42+.58*Math.max(0,.35*n[0]+.4*n[1]+.85*n[2]);
+    const base=fit.palette?.[s.material]??[160,183,205];
+    return {status:"SYNTHESIZED",owner:hit.owner,micro:!!hit.micro,rgb:base.map(v=>Math.max(0,Math.min(255,Math.round(v*light+g.c))))};
+  };
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const v=at(x,y);counts[v.status]=(counts[v.status]??0)+1;
+    if(v.micro)counts.micro=(counts.micro??0)+1;
+    data.set([...(v.rgb??surfaceColors[v.status]??surfaceColors.UNRESOLVED),255],4*(y*w+x));
+  }
+  return {data,counts,at,width:w,height:h,levels};
+}
+export function paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan){
+  const r=renderMarsMicro(image,fit,yaw,pitch,zoom,112,84,pan),c=document.createElement("canvas");c.width=r.width;c.height=r.height;
+  const rc=c.getContext("2d"),im=rc.createImageData(r.width,r.height);im.data.set(r.data);rc.putImageData(im,0,0);
+  ctx.imageSmoothingEnabled=false;ctx.drawImage(c,0,0,ctx.canvas.width,ctx.canvas.height);return r;
+}
+
 // R2 A: bounded declarative prototype profile. It is not a class recognizer.
 // A clipped sphere is represented by the existing FGM intersection operation.
 const sourceKeys=["loft","selected_mcd","pck","tab","palette"];
