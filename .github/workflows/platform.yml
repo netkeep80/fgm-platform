@@ -33,6 +33,9 @@ permissions:
   contents: read
 env:
   SOURCE_REV: ${{ github.event.pull_request.head.sha || github.sha }}
+concurrency:
+  group: ${{ github.event_name == 'pull_request' && format('fgm-platform-pr-{0}', github.event.pull_request.number) || format('fgm-platform-run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 defaults:
   run:
     shell: bash
@@ -231,7 +234,8 @@ jobs:
           node --test tests/browser.test.mjs tests/renderer-session.browser.mjs
           node tests/renderer-session-wasm.browser.mjs build/pages-studio
           node tests/renderer-depth-oracle.browser.mjs
-          FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog
+          cmp studio/r05-view.mjs build/pages-studio/r05-view.mjs
+          FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog --ui-only
           node tests/whole-novel-views.browser.mjs build/pages-studio
           node tests/r07-fitted-surface.browser.mjs build/pages-studio ../build/gpu/regenerator
           STUDIO_REVIEW_SITE=build/pages-studio node --test tests/studio-pages-live.test.mjs
@@ -287,13 +291,47 @@ jobs:
     if: github.event_name != 'workflow_dispatch' || inputs.mode != 'rollback'
     outputs:
       artifact-id: ${{ steps.studio_artifact.outputs.artifact-id }}
+  studio-math:
+    name: Studio GPU math / ${{ matrix.lane }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        lane:
+          - base
+          - relief-rays
+          - relief-frames
+    steps:
+      - name: Checkout exact source
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: ${{ env.SOURCE_REV }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up Node.js 24
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24"
+      - name: Install real Chromium and Vulkan presentation
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx playwright install --with-deps chromium
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers xvfb xauth
+      - name: Run exact independent GPU mathematical lane
+        env:
+          MATH_LANE: ${{ matrix.lane }}
+        run: FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node renderer/tests/studio-gpu-math.browser.mjs "$MATH_LANE"
+    if: github.event_name != 'workflow_dispatch' || inputs.mode != 'rollback'
   release:
     name: Publish or restore verified Platform Studio
     needs:
       - repo-guard
       - core
       - wasm-browser
-    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback') || (needs.repo-guard.result == 'success' && needs.core.result == 'success' && needs.wasm-browser.result == 'success'))
+      - studio-math
+    if: always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback') || (needs.repo-guard.result == 'success' && needs.core.result == 'success' && needs.wasm-browser.result == 'success' && needs.studio-math.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     permissions:

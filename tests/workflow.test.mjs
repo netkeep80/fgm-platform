@@ -14,6 +14,7 @@ const paths=[
   ".github/workflows/platform.yml",
   "scripts/check-workflow.mjs","tests/workflow.test.mjs",
   "scripts/verify-repoguard-transition.mjs",
+  "renderer/tests/studio-gpu-witness.mjs", "renderer/tests/studio-gpu-math.browser.mjs",
   "package.json","package-lock.json",
   "CMakeLists.txt","core/CMakeLists.txt","raster/CMakeLists.txt",
   "regenerator/CMakeLists.txt","renderer/CMakeLists.txt",
@@ -137,6 +138,14 @@ workflowMutation("block scalar action uses cannot impersonate pinned uses",
   "        run: |\n          uses: netkeep80/repo-guard@"+PIN);
 
 for(const [name,mutate]of [
+  ["all three GPU mathematical lanes are mandatory",w=>{w.jobs["studio-math"].strategy.matrix.lane.pop();}],
+  ["GPU math cannot run on a different revision",w=>{w.jobs["studio-math"].steps[0].with.ref="main";}],
+  ["GPU math cannot be conditionally skipped",w=>{w.jobs["studio-math"].steps[3].if=false;}],
+  ["GPU math cannot be replaced by success echo",w=>{w.jobs["studio-math"].steps[3].run="echo PASS";}],
+  ["GPU math cannot suppress a failed lane",w=>{w.jobs["studio-math"].strategy["fail-fast"]=true;}],
+  ["publisher requires mathematical verification",w=>{w.jobs.release.if=w.jobs.release.if.replace(" && needs.studio-math.result == 'success'","");}],
+  ["main publication cannot be cancelled by PR concurrency",w=>{w.concurrency["cancel-in-progress"]=true;}],
+  ["exact source asset comparison cannot disappear",w=>{const s=w.jobs["wasm-browser"].steps.find(s=>s.run?.includes("cmp studio/r05-view.mjs build/pages-studio/r05-view.mjs"));s.run=s.run.replace("cmp studio/r05-view.mjs build/pages-studio/r05-view.mjs","echo PASS");}],
   ["release cannot run on PR",w=>{w.jobs.release.if="true";}],
   ["release requires all verification roles",w=>{w.jobs.release.needs.pop();}],
   ["global permissions cannot publish",w=>{w.permissions.contents="write";}],
@@ -173,9 +182,9 @@ for(const [name,path,append,code]of [
 
 test("negative: Studio presentation lane cannot silently revert to the offscreen-only environment",()=>temporary(tmp=>{
   const p=join(tmp,".github/workflows/platform.yml");
-  const w=readFileSync(p,"utf8"),command="FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog";
+  const w=readFileSync(p,"utf8"),command="FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog --ui-only";
   assert.ok(w.includes(command));
-  writeFileSync(p,w.replace(command,"node tests/studio-s2a.browser.mjs build/pages-studio --catalog"));
+  writeFileSync(p,w.replace(command,"node tests/studio-s2a.browser.mjs build/pages-studio --catalog --ui-only"));
   assert.throws(()=>checkWorkflow(tmp),/E_FGMP_GUARD_PIN/);
 }));
 

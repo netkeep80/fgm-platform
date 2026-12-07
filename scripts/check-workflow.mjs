@@ -77,7 +77,7 @@ function checkWorkflowGate(workflow) {
     seq.items.forEach((v,i)=>must(eq(v,want[i])));
   };
 
-  const root=map(doc.contents,["name","on","permissions","env","defaults","jobs"]);
+  const root=map(doc.contents,["name","on","permissions","env","concurrency","defaults","jobs"]);
   must(eq(node(root,"name"),"FGM Platform — verify, publish and rollback"));
   const on=map(node(root,"on"),["pull_request","push","workflow_dispatch"]);
   const pr=map(node(on,"pull_request"),["types","branches"]);
@@ -88,20 +88,22 @@ function checkWorkflowGate(workflow) {
   must(eq(node(perms,"contents"),"read"));
   const environment=map(node(root,"env"),["SOURCE_REV"]);
   must(eq(node(environment,"SOURCE_REV"),"$"+"{{ github.event.pull_request.head.sha || github.sha }}"));
+  const workflowConcurrency=map(node(root,"concurrency"),["group","cancel-in-progress"]);
+  must(eq(node(workflowConcurrency,"group"),"${{ github.event_name == 'pull_request' && format('fgm-platform-pr-{0}', github.event.pull_request.number) || format('fgm-platform-run-{0}', github.run_id) }}")&&eq(node(workflowConcurrency,"cancel-in-progress"),"${{ github.event_name == 'pull_request' }}"));
   const defaults=map(node(root,"defaults"),["run"]);
   const runDefaults=map(node(defaults,"run"),["shell"]);
   must(eq(node(runDefaults,"shell"),"bash"));
-  const jobs=map(node(root,"jobs"),["repo-guard","core","wasm-browser","release"]);
+  const jobs=map(node(root,"jobs"),["repo-guard","core","wasm-browser","studio-math","release"]);
   const verification="github.event_name != 'workflow_dispatch' || inputs.mode != 'rollback'";
   const expectedNames={"repo-guard":"RepoGuard exact BASE/HEAD",
-    core:"Native Platform / $"+"{{ matrix.os }}","wasm-browser":"Local WASM, WebGPU and Chromium / ubuntu-24.04"};
+    core:"Native Platform / $"+"{{ matrix.os }}","wasm-browser":"Local WASM, WebGPU and Chromium / ubuntu-24.04","studio-math":"Studio GPU math / ${{ matrix.lane }}"};
   for(const [id,name]of Object.entries(expectedNames)){
     const j=node(jobs,id);must(isMap(j)&&eq(node(j,"name"),name)&&eq(node(j,"if"),verification));
     must(!j.has("continue-on-error")&&!j.has("permissions"));
   }
   const release=node(jobs,"release");must(isMap(release));
-  must(eq(node(release,"if"),"always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback') || (needs.repo-guard.result == 'success' && needs.core.result == 'success' && needs.wasm-browser.result == 'success'))"));
-  strings(node(release,"needs"),["repo-guard","core","wasm-browser"]);
+  must(eq(node(release,"if"),"always() && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && ((github.event_name == 'workflow_dispatch' && inputs.mode == 'rollback') || (needs.repo-guard.result == 'success' && needs.core.result == 'success' && needs.wasm-browser.result == 'success' && needs.studio-math.result == 'success'))"));
+  strings(node(release,"needs"),["repo-guard","core","wasm-browser","studio-math"]);
   const releasePermissions=map(node(release,"permissions"),["contents","actions","pages","id-token","attestations"]);
   for(const [name,value]of Object.entries({contents:"write",actions:"read",pages:"write","id-token":"write",attestations:"write"}))
     must(eq(node(releasePermissions,name),value));
@@ -188,13 +190,31 @@ function checkWorkflowGate(workflow) {
     "node --test tests/browser.test.mjs tests/renderer-session.browser.mjs",
     "node tests/renderer-session-wasm.browser.mjs build/pages-studio",
     "node tests/renderer-depth-oracle.browser.mjs",
-    "FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog",
+    "cmp studio/r05-view.mjs build/pages-studio/r05-view.mjs",
+    "FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog --ui-only",
     "node tests/whole-novel-views.browser.mjs build/pages-studio",
     "node tests/r07-fitted-surface.browser.mjs build/pages-studio ../build/gpu/regenerator",
     "STUDIO_REVIEW_SITE=build/pages-studio node --test tests/studio-pages-live.test.mjs",
     "node scripts/mutate-v02.mjs",
     "python -m unittest discover -s tests -p test_studio_release.py -v",
   ])requireRun("wasm-browser",command);
+  const math=map(node(jobs,"studio-math"),["name","runs-on","timeout-minutes","strategy","steps","if"]);
+  must(eq(node(math,"runs-on"),"ubuntu-24.04")&&eq(node(math,"timeout-minutes"),30));
+  const mathStrategy=map(node(math,"strategy"),["fail-fast","matrix"]);
+  must(eq(node(mathStrategy,"fail-fast"),false));
+  strings(node(map(node(mathStrategy,"matrix"),["lane"]),"lane"),["base","relief-rays","relief-frames"]);
+  const mathSteps=node(math,"steps");must(isSeq(mathSteps)&&mathSteps.items.length===4);
+  const mc=map(mathSteps.items[0],["name","uses","with"]);
+  must(eq(node(mc,"name"),"Checkout exact source")&&eq(node(mc,"uses"),checkout));
+  withOptions(mc,{ref:"$"+"{{ env.SOURCE_REV }}","fetch-depth":0,"persist-credentials":false});
+  const mn=map(mathSteps.items[1],["name","uses","with"]);
+  must(eq(node(mn,"name"),"Set up Node.js 24")&&eq(node(mn,"uses"),setupNode));
+  withOptions(mn,{"node-version":"24"});
+  const mi=map(mathSteps.items[2],["name","run"]);
+  must(eq(node(mi,"name"),"Install real Chromium and Vulkan presentation")&&eq(node(mi,"run"),"npm ci --ignore-scripts --no-audit --no-fund\nnpx playwright install --with-deps chromium\nsudo apt-get update\nsudo apt-get install -y mesa-vulkan-drivers xvfb xauth\n"));
+  const mr=map(mathSteps.items[3],["name","env","run"]);
+  must(eq(node(mr,"name"),"Run exact independent GPU mathematical lane")&&eq(node(mr,"run"),"FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node renderer/tests/studio-gpu-math.browser.mjs \"$MATH_LANE\""));
+  must(eq(node(map(node(mr,"env"),["MATH_LANE"]),"MATH_LANE"),"$"+"{{ matrix.lane }}"));
 
   const source=step(0,"Checkout exact source",["uses","with"]);
   must(eq(node(source,"uses"),checkout));

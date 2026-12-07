@@ -31,6 +31,7 @@ REQUIRED_JOBS = {
     "RepoGuard exact BASE/HEAD",
     "Native Platform / ubuntu-24.04", "Native Platform / windows-2025",
     "Local WASM, WebGPU and Chromium / ubuntu-24.04",
+    "Studio GPU math / base", "Studio GPU math / relief-rays", "Studio GPU math / relief-frames",
 }
 
 
