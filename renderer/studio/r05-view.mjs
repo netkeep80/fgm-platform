@@ -1334,7 +1334,7 @@ export async function buildSeatResearchBundle(){
 // Angular terms taper to zero near the local axis, where azimuth is undefined.
 function packMotifFactor(f){
   const code="E_ANALYTIC_MOTIF";
-  seatNeed(f&&typeof f==="object",code);
+  seatNeed(f&&typeof f==="object"&&!Array.isArray(f)&&typeof f.kind==="string",code);
   if(f.kind==="normal_z"){seatFields(f,["kind"],code);return [5,0,0,0];}
   if(f.kind==="periodic"){
     seatFields(f,["kind","phase","count","sharpness"],code);
@@ -1520,10 +1520,14 @@ export function sampleAnalyticPacket(data,part,p,n,stride=analyticPartFloats){
   }else throw Error("E_ANALYTIC_SUBSET");
   const f=[1,...p.map((v,i)=>(v-data[k+12+i])/data[k+16+i]),...n];
   const rgb=[0,1,2].map(c=>f.reduce((v,x,i)=>v+x*data[k+20+i*4+c],0));
-  if(stride===analyticMotifPartFloats)for(let j=k+48;j<k+stride;j+=16){
-    let w=1;
-    for(let i=4;i<16;i+=4)w*=motifFactor(data.subarray(j+i,j+i+4),f.slice(1,4),n);
-    for(let c=0;c<3;c++)rgb[c]+=w*data[j+c];
+  if(stride===analyticMotifPartFloats){
+    const local=f.slice(1,4);
+    for(let j=k+48;j<k+stride;j+=16){
+      if(data[j]===0&&data[j+1]===0&&data[j+2]===0)continue;
+      let w=1;
+      for(let i=4;i<16;i+=4)w*=motifFactor(data.subarray(j+i,j+i+4),local,n);
+      for(let c=0;c<3;c++)rgb[c]+=w*data[j+c];
+    }
   }
   return [value,...rgb.map(v=>Math.max(0,Math.min(255,v)))];
 }
@@ -1830,6 +1834,7 @@ fn rgb(a:Part,p:vec3f,n:vec3f)->vec3f{
   var c=a.v[5].xyz+q.x*a.v[6].xyz+q.y*a.v[7].xyz+q.z*a.v[8].xyz+
     n.x*a.v[9].xyz+n.y*a.v[10].xyz+n.z*a.v[11].xyz;
   for(var j=12u;j<28u;j+=4u){
+    if(all(a.v[j].xyz==vec3f(0))){continue;}
     let w=motifFactor(a.v[j+1u],q,n)*motifFactor(a.v[j+2u],q,n)*motifFactor(a.v[j+3u],q,n);
     c+=w*a.v[j].xyz;
   }

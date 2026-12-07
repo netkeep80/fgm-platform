@@ -732,11 +732,12 @@ test("A7b.1 local motif profile: exact geometry, bounded basis, independent poin
     a=>a.parts.upper_plate.motifs[1].factors[0].sharpness=100,
     a=>a.parts.upper_plate.motifs[2].factors[0].center=-1,
     a=>a.parts.upper_plate.motifs[0].factors[0].kind="unknown",
+    a=>a.parts.upper_plate.motifs[0].factors[0].kind=["radial"],
     a=>a.parts.stem.motifs=[a.parts.upper_plate.motifs[0]],
     a=>a.parts.upper_plate.motifs=Array.from({length:5},()=>a.parts.upper_plate.motifs[0]),
     a=>a.parts.upper_plate.motifs[0].factors=[],
     a=>a.parts.upper_plate.motifs[0].factors[0].extra=1
   ])await assert.rejects(()=>admitAnalyticBundle(variant(change)));
   assert.equal(analyticMotifPartFloats,112);
-  console.log("STUDIO_A7B1_MOTIF_PASS",JSON.stringify({checked,max,bytes:p.data.byteLength,geometryInvariant:true,negative:10,expansion:true}));
+  console.log("STUDIO_A7B1_MOTIF_PASS",JSON.stringify({checked,max,bytes:p.data.byteLength,geometryInvariant:true,negative:11,expansion:true}));
 });
