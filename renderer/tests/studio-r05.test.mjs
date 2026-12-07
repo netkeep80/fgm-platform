@@ -935,4 +935,50 @@ test("A8-B3a bounded rounded rays: real depth, conservative order and regular no
   assert.ok(hits>400&&misses>1000&&changed>10&&maxWork<=256&&unresolved<checked*.15,
     JSON.stringify({checked,hits,misses,unresolved,changed,maxWork}));
   console.log("STUDIO_A8B3A_ROUNDED_RAYS_PASS",JSON.stringify({checked,hits,misses,unresolved,changed,maxError,maxNormal,maxWork,corner:corner.t}));
+
+  // Off-axis rays and mixed ownership: deterministic independent scan.
+  const shapes=[
+    make(part(1,[0,0,0],[1,1,1],[0,0,0,0],.125,[1,-.4,1,1,0,0])),
+    make(sphere),
+    make(part(3,[0,0,0],[2,3,1],[0,.5,Math.SQRT1_2,Math.SQRT1_2])),
+    make(sector,part(1,[0,0,-1.7],[.8,.8,.5],[0,0,0,0],0))
+  ];
+  let state=0x5fa854;
+  const rng=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296};
+  const vec=()=>Array.from({length:3},()=>rng()*2-1);
+  const unit=v=>{const l=Math.hypot(...v);return v.map(x=>x/l)};
+  let obliqueHits=0,obliqueMisses=0,obliqueUnresolved=0,maxOblique=0;
+  const work=[],shapeResults=[];
+  for(const [si,p] of shapes.entries()){
+    let h=0,m=0,u=0;
+    for(let i=0;i<160;i++){
+      const o=unit(vec()).map(x=>x*5),target=vec().map(x=>x*2.7),d=unit(target.map((x,j)=>x-o[j]));
+      const at=t=>o.map((x,j)=>x+t*d[j]),field=t=>Math.min(...p.geometry.ids.map((_,j)=>sampleRoundedAnalyticPacket(p,j,at(t)).value));
+      const result=trace(p,o,d);work.push(result.evaluations);
+      let bracket=null,last=field(0);
+      for(let k=1;k<=1400;k++){
+        const x=k*.008,v=field(x);if(last>=0&&v<0){bracket=[x-.008,x];break}last=v;
+      }
+      let want=null;
+      if(bracket){for(let k=0;k<40;k++){
+        const x=(bracket[0]+bracket[1])/2;
+        if(field(x)>=0)bracket[0]=x;else bracket[1]=x;
+      }want=(bracket[0]+bracket[1])/2}
+      if(result.status==="HIT"){
+        assert.ok(want!==null&&want>=result.bracket[0]-1e-8&&want<=result.bracket[1]+1e-8,
+          JSON.stringify({si,i,o,d,result,want}));
+        const point=at(want),values=p.geometry.ids.map((_,j)=>sampleRoundedAnalyticPacket(p,j,point).value);
+        assert.ok(Math.abs(values[result.part])<1e-8&&values.every(v=>v>=-1e-8));
+        maxOblique=Math.max(maxOblique,Math.abs(want-result.t));obliqueHits++;h++;
+      }else if(result.status==="MISS"){assert.equal(want,null);obliqueMisses++;m++;}
+      else {obliqueUnresolved++;u++;}
+    }
+    assert.ok(h>20&&m>50&&u<=8);
+    shapeResults.push({si,h,m,u});
+  }
+  work.sort((a,b)=>a-b);
+  assert.ok(obliqueHits>180&&obliqueMisses>350&&obliqueUnresolved<=20&&work.at(-1)<=256);
+  console.log("STUDIO_A8B3A_OBLIQUE_PASS",JSON.stringify({checked:640,hits:obliqueHits,misses:obliqueMisses,
+    unresolved:obliqueUnresolved,maxDepth:maxOblique,p50:work[Math.floor(work.length*.5)],
+    p95:work[Math.floor(work.length*.95)],maxWork:work.at(-1),shapeResults}));
 });
