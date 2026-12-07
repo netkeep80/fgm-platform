@@ -870,6 +870,51 @@ try{
         assert.deepEqual(await fresh.locator("#gallery-gpu-preview").screenshot(),customGpu);
       }finally{await fresh.close()}
       console.log("STUDIO_A6_IMPORT_EXPORT_PASS",JSON.stringify({bytes:imported.length,distinctColors:true,duplicate:true,atomicReject:true,exactExport:true,freshPage:true,sharedViewer:true}));
+      {
+        // A8-B3b.2: self-contained rounded box, same viewer and exact export.
+        function roundedBox(width){
+          const b=JSON.parse(imported),p=JSON.parse(b.package),a=JSON.parse(b.appearance);
+          const resource=canonical({primitive:{kind:"box",center:[12.3125,12,3.0625],half:[1.25,1.25,1.3125]},
+            rounding:{width},mask:{kind:"all"},relief:null,feature_min:2.5});
+          const digest=hash(resource);
+          p.model.volumes={rounded_box:{format:"analytic_relief_v1",sha256:digest}};
+          p.model.contributions[0].field.program={version:"fgm-0",nodes:[{id:"body",op:"volume",source:"rounded_box"}],root:"body"};
+          b.resources={[digest]:resource};
+          a.model=hash(canonical(["fgm:model:1",{format:p.format,interpreter:p.interpreter,model:p.model}]));
+          b.package=canonical(p);b.appearance=canonical(a);b.appearance_sha256=hash(b.appearance);
+          return Buffer.from(canonical(b));
+        }
+        const roundBundle=roundedBox(.25),roundId="import_"+hash(roundBundle),beforeCount=await countOptions();
+        await changeGpu(()=>upload(roundBundle,"rounded.json"));
+        assert.equal(await gpuCanvas.getAttribute("data-revision"),roundId);
+        assert.equal(await countOptions(),beforeCount+1);
+        const roundFrame=await gpuCanvas.screenshot();assert.notDeepEqual(roundFrame,customGpu);
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Скруглённая геометрия/);
+        await changeGpu(()=>gallery.locator("#gallery-100x").click());
+        assert.equal(await gpuCanvas.getAttribute("data-zoom"),"100");
+        await changeGpu(()=>gallery.locator("#gallery-reset").click());
+        assert.deepEqual(await gpuCanvas.screenshot(),roundFrame);
+        await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),roundBundle);await summary.click();
+        await changeGpu(()=>upload(roundBundle,"rounded-copy.json"));
+        assert.equal(await countOptions(),beforeCount+1);assert.deepEqual(await gpuCanvas.screenshot(),roundFrame);
+        const beforeLoss=await frame();
+        await gallery.evaluate(()=>globalThis.__r4bGalleryDevice.destroy());await waitFrame(beforeLoss);
+        assert.equal(await canvas.getAttribute("data-revision"),roundId);assert.equal(await canvas.getAttribute("data-backend"),"cpu");
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Скруглённая геометрия/);
+        const roundCpu=await digestFrame();assert.notEqual(roundCpu,customFrame);
+        await chooseBackend("cpu");await changeGpu(()=>chooseBackend("auto"));assert.deepEqual(await gpuCanvas.screenshot(),roundFrame);
+        const roundedFresh=await network.context.newPage();
+        try{
+          await roundedFresh.goto(url+"/#models");
+          await roundedFresh.locator("#gallery-import").setInputFiles({name:"rounded.json",mimeType:"application/json",buffer:roundBundle});
+          await roundedFresh.waitForFunction(id=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.revision===id},roundId,{timeout:60000});
+          assert.deepEqual(await roundedFresh.locator("#gallery-gpu-preview").screenshot(),roundFrame);
+        }finally{await roundedFresh.close()}
+        await changeGpu(()=>upload(roundedBox(0),"zero-rounded.json"));assert.deepEqual(await gpuCanvas.screenshot(),customGpu);
+        await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+        console.log("STUDIO_A8B3B2_GALLERY_PASS",{exactExport:true,duplicate:true,zoom100:true,deviceLoss:true,retry:true,freshPage:true,zeroExact:true,sharedViewer:true});
+      }
+
 
       // A7a: materialized constructive data is imported through the same viewer.
       const detail=await gallery.evaluate(async()=>{
@@ -990,7 +1035,7 @@ try{
       const analyticRays=await gallery.evaluate(({detailText,motifText})=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -1262,6 +1307,49 @@ try{
       if(pointRegular<pointCount*.9)throw Error("A8B3B_POINT_COVERAGE");
       const roundedGrid={checked,gpuHits,gpuMisses,gpuUnknown,cpuUnknown,ambiguous,roundMaxDepth,roundMaxNormal,roundMaxRGB,roundMaxWork,
         pointCount,pointRegular,pointUnknown,maxPointField,maxPointNormal,budgetReject:true};
+      // Compare the actual frame entry against its diagnostic ray kernel.
+      let roundedPixels=0,roundedPixelMax=0;
+      for(const [p,code,pipe] of [[cases[0],roundedAnalyticFrameShader,roundPipe],[mr,roundedMotifFrameShader,motifRoundPipe]]){
+        const m=device.createShaderModule({code});
+        const errors=(await m.getCompilationInfo()).messages.filter(x=>x.type==="error");
+        if(errors.length)throw Error("A8B3B2_FRAME "+errors.map(x=>x.message).join("\n"));
+        const fp=await device.createComputePipelineAsync({layout:"auto",compute:{module:m,entryPoint:"frame"}});
+        for(const zoom of [1,100]){
+          const w=32,h=24,rowBytes=256,params=analyticGpuCamera(p.geometry,{yaw:.71,pitch:.43,zoom,width:w,height:h});
+          const rays=[],f=Math.fround;
+          for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+            rays.push([[0,1,2].map(i=>f(f(params[i]+f(x*params[4+i]))+f(y*params[8+i]))),Array.from(params.subarray(12,15))]);
+          }
+          const expected=await runRounded(p,rays,pipe),buffers=[];
+          let tex;
+          try{
+            const buffer=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b};
+            const model=buffer(p.geometry.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+              round=buffer(p.rounding.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+              uniform=buffer(64,GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST),
+              read=buffer(rowBytes*h,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+            tex=device.createTexture({size:[w,h],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
+            device.queue.writeBuffer(model,0,p.geometry.data);device.queue.writeBuffer(round,0,p.rounding);device.queue.writeBuffer(uniform,0,params);
+            const input=device.createBindGroup({layout:fp.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:model}},{binding:4,resource:{buffer:round}}]});
+            const camera=device.createBindGroup({layout:fp.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:tex.createView()}]});
+            const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(fp);pass.setBindGroup(0,input);pass.setBindGroup(1,camera);
+            pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
+            enc.copyTextureToBuffer({texture:tex},{buffer:read,bytesPerRow:rowBytes},{width:w,height:h});device.queue.submit([enc.finish()]);
+            await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange());
+            for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+              const i=y*w+x,a=expected.subarray(i*16,i*16+16);
+              const rgba=a[0]===0?[18,27,40,255]:a[0]===2?[212,156,79,255]:[...Array.from(a.subarray(8,11),Math.round),255];
+              for(let c=0;c<4;c++){
+                const e=Math.abs(raw[y*rowBytes+x*4+c]-rgba[c]);roundedPixelMax=Math.max(roundedPixelMax,e);
+                if(e>1)throw Error("A8B3B2_FRAME_PIXEL "+JSON.stringify({x,y,c,e,zoom}));
+              }
+              roundedPixels++;
+            }
+            read.unmap();
+          }finally{tex?.destroy();for(const buffer of buffers)buffer.destroy();}
+        }
+      }
+      roundedGrid.framePixels=roundedPixels;roundedGrid.frameMaxChannel=roundedPixelMax;
       if(gpuHits<300||gpuMisses<1000||gpuUnknown>checked*.25||ambiguous>checked*.03)throw Error("A8B3B_COVERAGE "+JSON.stringify(roundedGrid));
       return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,roundedGrid,adapter:adapter.info?.architecture};
     }finally{device.destroy()}

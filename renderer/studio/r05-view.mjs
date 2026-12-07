@@ -991,18 +991,18 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   return createGalleryGpu(canvas,marsMicroGpuShader,marsGpuCamera,onLoss);
 }
 // Common Canvas session; the model-specific inputs are shader and camera.
-async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2){
+async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null){
   const {width,height}=canvas;
   cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
   const device=await adapter.requestDevice();
-  let context,texture,uniform,modelBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
+  let context,texture,uniform,modelBuffer,roundingBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
   device.addEventListener("uncapturederror",event=>{uncaptured=event.error?.message??"unknown GPU error"});
   function gpuError(error){return (error?.message??String(error))+(lossDetail?" · "+lossDetail:"")+(uncaptured?" · "+uncaptured:"")}
   function dispose(){
     if(closed)return;closed=true;
-    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{modelBuffer?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}}
+    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{modelBuffer?.destroy()}finally{try{roundingBuffer?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}}}
   }
   void device.lost.then(info=>{
     if(closed)return;
@@ -1036,7 +1036,13 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
       if(packetData){
         modelBuffer=device.createBuffer({size:packetData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
         device.queue.writeBuffer(modelBuffer,0,packetData);
-        modelInput=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:modelBuffer}}]});
+        const entries=[{binding:0,resource:{buffer:modelBuffer}}];
+        if(roundingData){
+          roundingBuffer=device.createBuffer({size:roundingData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+          device.queue.writeBuffer(roundingBuffer,0,roundingData);
+          entries.push({binding:4,resource:{buffer:roundingBuffer}});
+        }
+        modelInput=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries});
       }
       return {modelInput,input:device.createBindGroup({layout:compute.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}]}),
         display:device.createBindGroup({layout:present.getBindGroupLayout(0),entries:[{binding:displayBinding,resource:view}]})};
@@ -1549,7 +1555,7 @@ const validStride=stride=>stride===analyticPartFloats||stride===analyticMotifPar
 export async function compileSeatAnalyticPacket(text){return compileAnalyticFields(text,false);}
 export async function compileRoundedAnalyticPacket(text){
   seatNeed(typeof text==="string"&&encoder.encode(text).byteLength<=65536,"E_ANALYTIC_BUNDLE_SIZE");
-  return compileAnalyticFields(text,true);
+  return compileAnalyticFields(text,"required");
 }
 async function compileAnalyticFields(text,roundedMode){
   const code="E_ANALYTIC_SUBSET",opened=await openSeatResearchBundle(text);
@@ -1626,9 +1632,8 @@ async function compileAnalyticFields(text,roundedMode){
   }
   need(usedVolumes.size===Object.keys(pkg.model.volumes).length);
   const geometry={ids,model:opened.model,appearance:opened.appearanceSha256,data:new Float32Array(data),...(motif?{stride:analyticMotifPartFloats}:{})};
-  if(!roundedMode)return geometry;
-  need(hasRounded);
-  // Deliberately not a legacy ray packet. Gallery admission remains closed until B3.
+  if(!hasRounded){need(roundedMode!=="required");return geometry;}
+  // Distinct packet shape prevents accidental use of the old trace kernel.
   return {geometry,rounding:new Float32Array(rounding)};
 }
 export function sampleRoundedAnalyticPacket(packet,part,p){
@@ -2345,6 +2350,14 @@ fn sampleRoundedPoint(@builtin(global_invocation_id) id:vec3u){
 }
 `;
 export const roundedMotifRayShader=withMotifShader(roundedAnalyticRayShader);
+// Reuse the exact diagnostic ray kernel and the common frame/present entry.
+export const roundedAnalyticFrameShader=roundedAnalyticRayShader+
+  analyticFrameShader.slice(analyticFrameShader.indexOf("struct FrameCamera"))
+    .replace("tracePacketRay(o,camera.direction.xyz)","traceRoundedRay(o,camera.direction.xyz,256u)");
+export const roundedMotifFrameShader=withMotifShader(roundedAnalyticFrameShader);
+function activeRounding(packet){
+  return packet.rounding instanceof Float32Array&&packet.rounding.some((v,i)=>i%8===0&&v>0);
+}
 export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,height}){
   const data=packet?.data,stride=packetStride(packet);
   if(!(data instanceof Float32Array)||!data.length||!validStride(stride)||data.length%stride||
@@ -2370,17 +2383,20 @@ export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,heigh
 }
 export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
   // Freeze the model snapshot for this GPU session.
-  const stride=packetStride(packet),snapshot={data:packet.data.slice(),stride};
+  const base=packet.geometry??packet,stride=packetStride(base),snapshot={data:base.data.slice(),stride};
   seatNeed(validStride(stride),"E_ANALYTIC_SUBSET");
-  const shader=stride===analyticMotifPartFloats?analyticMotifFrameShader:analyticFrameShader;
-  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(snapshot,camera),onLoss,snapshot.data,3);
+  if(packet.geometry)seatNeed(packet.rounding instanceof Float32Array&&packet.rounding.length===base.data.length/stride*8,"E_ANALYTIC_SUBSET");
+  const rounding=activeRounding(packet)?packet.rounding.slice():null;
+  const shader=rounding?(stride===analyticMotifPartFloats?roundedMotifFrameShader:roundedAnalyticFrameShader):
+    (stride===analyticMotifPartFloats?analyticMotifFrameShader:analyticFrameShader);
+  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(snapshot,camera),onLoss,snapshot.data,3,rounding);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.
 // This is a bounded analytic subset, not admission of arbitrary FGM programs.
 export const analyticBundleLimit=65536;
 export function analyticPacketFit(packet){
-  const data=packet.data,shapes=[],stride=packetStride(packet);
+  const base=packet.geometry??packet,data=base.data,shapes=[],stride=packetStride(base);
   seatNeed(validStride(stride)&&data.length%stride===0,"E_ANALYTIC_SUBSET");
   for(let k=0;k<data.length;k+=stride){
     shapes.push({kind:"box",center:Array.from(data.subarray(k,k+3)),half:Array.from(data.subarray(k+4,k+7))});
@@ -2389,9 +2405,9 @@ export function analyticPacketFit(packet){
 }
 export async function admitAnalyticBundle(text){
   seatNeed(typeof text==="string"&&encoder.encode(text).byteLength<=analyticBundleLimit,"E_ANALYTIC_BUNDLE_SIZE");
-  const packet=await compileSeatAnalyticPacket(text);
+  const packet=await compileAnalyticFields(text,"auto");
   // Admission includes camera feasibility at the default view, not all navigation.
-  analyticGpuCamera(packet,{yaw:Math.PI/4,pitch:Math.asin(1/Math.sqrt(3)),zoom:1,width:280,height:210});
+  analyticGpuCamera(packet.geometry??packet,{yaw:Math.PI/4,pitch:Math.asin(1/Math.sqrt(3)),zoom:1,width:280,height:210});
   return {text,digest:await sha256(text),packet,fit:analyticPacketFit(packet)};
 }
 export async function readAnalyticBundleBytes(bytes){
@@ -2402,9 +2418,10 @@ export async function readAnalyticBundleBytes(bytes){
 export function renderAnalyticPacket(packet,yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
   seatNeed(Number.isInteger(w)&&Number.isInteger(h)&&w>=1&&h>=1&&w<=840&&h<=630&&zoom>=.3&&zoom<=100,"E_ANALYTIC_VIEW");
   const camera=surfaceCamera(analyticPacketFit(packet),yaw,pitch,zoom,w,h,pan);
+  const rounded=activeRounding(packet),base=packet.geometry??packet;
   const data=new Uint8ClampedArray(w*h*4),counts={HIT:0,MISS:0,UNRESOLVED:0,inferred:0};
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-    const {o,d}=camera(x,y),hit=traceAnalyticPacket(packet,o,d);
+    const {o,d}=camera(x,y),hit=rounded?traceRoundedAnalyticPacket(packet,o,d):traceAnalyticPacket(base,o,d);
     counts[hit.status]++;if(hit.inferred)counts.inferred++;
     data.set([...(hit.rgb??(hit.status==="MISS"?[18,27,40]:[212,156,79])),255],4*(y*w+x));
   }
@@ -2424,6 +2441,7 @@ export function paintAnalyticPacket(ctx,packet,yaw,pitch,zoom,pan){
 export async function expandAnalyticDetail(baseText,recipeText){
   const code="E_ANALYTIC_DETAIL",need=v=>seatNeed(v,code),fields=(v,k)=>seatFields(v,k,code);
   const base=await admitAnalyticBundle(baseText),rule=seatReadCanonical(recipeText,code);
+  need(!base.packet.geometry); // scaling of rounded resources is a separate contract
   fields(rule,["format","parent","template","namespace","origin","scale","depth","children","region"]);
   need(rule.format==="fgm-analytic-detail/1"&&rule.parent===base.digest&&identifier(rule.template)&&
     typeof rule.namespace==="string"&&/^[a-z][a-z0-9_]{0,11}$/.test(rule.namespace));

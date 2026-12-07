@@ -785,7 +785,10 @@ test("A8-B2 portable rounded resources, field and analytic gradient",async()=>{
   assert.equal(packet.geometry.data.byteLength,old.packet.data.byteLength);assert.equal(packet.rounding.byteLength,128);
   assert.equal(packet.data,undefined); // cannot be sent to the old ray path
   assert.deepEqual(traceAnalyticPacket(packet,[10,10,20],[0,0,-1]),{status:"UNRESOLVED"});
-  await assert.rejects(()=>admitAnalyticBundle(rounded),/E_ANALYTIC_SUBSET/);
+  await assert.rejects(()=>compileSeatAnalyticPacket(rounded),/E_ANALYTIC_SUBSET/);
+  const admitted=await admitAnalyticBundle(rounded);
+  assert.deepEqual(admitted.packet,packet);assert.equal(admitted.text,rounded);
+  assert.equal(admitted.digest,hash(rounded));
   await assert.rejects(()=>compileRoundedAnalyticPacket(text),/E_ANALYTIC_SUBSET/);
   for(let i=0;i<packet.geometry.ids.length;i++){
     assert.deepEqual(packet.geometry.data.slice(i*112,i*112+12),old.packet.data.slice(i*112,i*112+12));
@@ -855,6 +858,14 @@ test("A8-B2 portable rounded resources, field and analytic gradient",async()=>{
     const d=p.model.volumes.rounded_stem;p.model.volumes.conflict={...d,format:"axis_sector_v1"};
   })));
   console.log("STUDIO_A8B2_ROUNDED_PACKET_PASS",JSON.stringify({checked,regular,near,changed,maxField,maxGradient,bytes:packet.rounding.byteLength,negative:19,oldViewerReject:true}));
+  const plainFrame=renderAnalyticPacket(old.packet,.71,.43,1,80,60);
+  const roundedFrame=renderAnalyticPacket(admitted.packet,.71,.43,1,80,60);
+  assert.notDeepEqual(plainFrame.data,roundedFrame.data);
+  assert.deepEqual(roundedFrame,renderAnalyticPacket(admitted.packet,.71,.43,1,80,60));
+  const zeroFrame=renderAnalyticPacket(zero,.71,.43,1,80,60);
+  assert.deepEqual(zeroFrame,plainFrame);
+  await assert.rejects(()=>expandAnalyticDetail(rounded,"{}"),/E_ANALYTIC_DETAIL/);
+  console.log("STUDIO_A8B3B2_CPU_FRAME_PASS",JSON.stringify({pixels:4800,rounded:roundedFrame.counts,zeroExact:true,deterministic:true}));
 });
 
 

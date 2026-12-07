@@ -2738,6 +2738,11 @@ u6Node("project-apply").addEventListener("click",()=>{
       importStatus.dataset.state="READY";importStatus.textContent=duplicate?"Комплект уже в библиотеке.":"Комплект загружен в текущий сеанс.";
     }catch(error){if(token===importEpoch){importStatus.dataset.state="ERROR";importStatus.textContent="Импорт отклонён: "+error.message}}
   });
+  function researchGeometry(){const p=entry.admitted.packet;return p.geometry??p}
+  function researchDescription(){
+    const p=entry.admitted.packet;
+    return (p.geometry?"Скруглённая геометрия · ":"")+(researchGeometry().stride===112?"Процедурная окраска":"Автономная окраска");
+  }
   function showCpu(){gpuCanvas.hidden=true;canvas.hidden=false}
   function stopGpu(){gpuGeneration++;gpu?.dispose();gpu=null;showCpu()}
   function queueDraw(){if(!queued){queued=true;requestAnimationFrame(draw)}}
@@ -2749,7 +2754,7 @@ u6Node("project-apply").addEventListener("click",()=>{
   async function drawGpu(token,detail,cancelled){
     if(gpuBusy)return;
     gpuBusy=true;const generation=gpuGeneration,research=Boolean(entry.research);
-    const note=research?(entry.admitted.packet.stride===112?"Процедурная окраска · микрорельеф ещё не реализован.":"Автономная окраска · микрорельеф ещё не реализован."):experimentNote;
+    const note=research?researchDescription()+" · микрорельеф ещё не реализован.":experimentNote;
     detail.hidden=false;exportState();
     detail.textContent=note;
     renderInfo.textContent="WebGPU · вычисляется кадр";
@@ -2779,7 +2784,7 @@ u6Node("project-apply").addEventListener("click",()=>{
       detail.textContent=note+" Янтарный цвет — неопределённость."+(research?" Цвет непросмотренных поверхностей определяется профилем.":"");
       renderInfo.textContent="WebGPU · "+(adapter.fallback?"программный адаптер":(adapter.vendor||"адаптер"))+
         (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.ms.toFixed(1)+" мс";
-      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:entry.admitted.packet.model,appearance:entry.admitted.packet.appearance,backend:"webgpu",frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
+      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry),backend:"webgpu",frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
     }catch(error){
       if(!cancelled()){
         gpuFallback(error.message);
@@ -2815,9 +2820,9 @@ u6Node("project-apply").addEventListener("click",()=>{
       if(entry.research){
         const counts=paintAnalyticPacket(ctx,entry.admitted.packet,yaw,pitch,zoom,pan);
         canvas.dataset.backend="cpu";detail.hidden=false;
-        detail.textContent=(gpuFailure?"GPU недоступен — используется CPU. ":"")+(entry.admitted.packet.stride===112?"Процедурная окраска":"Автономная окраска")+"; янтарный — неопределённость. Микрорельеф ещё не реализован.";
+        detail.textContent=(gpuFailure?"GPU недоступен — используется CPU. ":"")+researchDescription()+"; янтарный — неопределённость. Микрорельеф ещё не реализован.";
         renderInfo.textContent="CPU · исследовательская модель"+(gpuFailure?" · причина: "+gpuFailure:"");
-        $("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:entry.admitted.packet.model,appearance:entry.admitted.packet.appearance,...counts},null,2);
+        $("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry),...counts},null,2);
       }else if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
       else paintObservedOptical(ctx,mode==="origin"?image:null,fit,yaw,pitch,zoom,mode==="origin",pan);
     }
