@@ -1483,7 +1483,11 @@ try{
         ]);
         if(reliefFrame.pixels!==4608||reliefFrame.statuses[0]===0||reliefFrame.statuses[1]===0)
           throw Error("A8C2B2A_FRAME_COVERAGE "+JSON.stringify(reliefFrame));
-        reliefGrid.frame=reliefFrame;
+        // Malformed profile must not be painted as a surface or a clear miss.
+        const unresolvedFrame=await compareRoundedFrames([[invalid,reliefAnalyticFrameShader,reliefPipe]]);
+        if(unresolvedFrame.pixels!==1536||unresolvedFrame.statuses[2]!==1536)
+          throw Error("A8C2B2A_UNRESOLVED_FRAME "+JSON.stringify(unresolvedFrame));
+        reliefGrid.frame={...reliefFrame,unresolvedControl:unresolvedFrame};
         return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,roundedGrid,reliefGrid,adapter:adapter.info?.architecture};
       }
     }finally{device.destroy()}
