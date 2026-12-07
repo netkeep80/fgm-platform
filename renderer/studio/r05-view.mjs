@@ -991,18 +991,18 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   return createGalleryGpu(canvas,marsMicroGpuShader,marsGpuCamera,onLoss);
 }
 // Common Canvas session; the model-specific inputs are shader and camera.
-async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null){
+async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null){
   const {width,height}=canvas;
   cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
   const device=await adapter.requestDevice();
-  let context,texture,uniform,modelBuffer,roundingBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
+  let context,texture,uniform,modelBuffer,roundingBuffer,reliefBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
   device.addEventListener("uncapturederror",event=>{uncaptured=event.error?.message??"unknown GPU error"});
   function gpuError(error){return (error?.message??String(error))+(lossDetail?" · "+lossDetail:"")+(uncaptured?" · "+uncaptured:"")}
   function dispose(){
     if(closed)return;closed=true;
-    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{modelBuffer?.destroy()}finally{try{roundingBuffer?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}}}
+    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{modelBuffer?.destroy()}finally{try{roundingBuffer?.destroy()}finally{try{reliefBuffer?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}}}}
   }
   void device.lost.then(info=>{
     if(closed)return;
@@ -1041,6 +1041,11 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
           roundingBuffer=device.createBuffer({size:roundingData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
           device.queue.writeBuffer(roundingBuffer,0,roundingData);
           entries.push({binding:4,resource:{buffer:roundingBuffer}});
+        }
+        if(reliefData){
+          reliefBuffer=device.createBuffer({size:reliefData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+          device.queue.writeBuffer(reliefBuffer,0,reliefData);
+          entries.push({binding:5,resource:{buffer:reliefBuffer}});
         }
         modelInput=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries});
       }
@@ -1679,7 +1684,7 @@ async function compileAnalyticFields(text,roundedMode){
       usedVolumes.add(v.source);
       const d=pkg.model.volumes[v.source],s=JSON.parse(env.resources[d.sha256]);
       if(d.format==="analytic_relief_v1"){
-        need(roundedMode&&(s.relief===null||roundedMode==="relief"));
+        need(roundedMode&&(s.relief===null||roundedMode==="relief"||roundedMode==="viewer"));
         const packed=reliefGeometry(s),g=packed.geometry;
         center=g.slice(0,3);kind=g[3];half=g.slice(4,7);[clip,ratio,sn,cs]=g.slice(7,11);
         round=packed.rounding;hasRounded=true;relief=packed.relief;hasRelief||=relief!==null;
@@ -1711,7 +1716,7 @@ async function compileAnalyticFields(text,roundedMode){
     need(used.size===nodes.size&&vec(center,bounded)&&vec(half,positive));
     const a=appearance.parts[c.id];
     need(vec(a.center,bounded)&&vec(a.scale,positive));
-    ids.push(c.id);rounding.push(...round);if(roundedMode==="relief")reliefData.push(...packRelief(relief));data.push(...center,kind,...half,clip,ratio,sn,cs,a.coefficients===null?0:1,
+    ids.push(c.id);rounding.push(...round);if(roundedMode==="relief"||roundedMode==="viewer")reliefData.push(...packRelief(relief));data.push(...center,kind,...half,clip,ratio,sn,cs,a.coefficients===null?0:1,
       ...a.center,0,...a.scale,0);
     const coeff=a.coefficients??[appearance.unobserved_rgb,...Array.from({length:6},()=>[0,0,0])];
     for(const rgb of coeff)data.push(...rgb,0);
@@ -1722,7 +1727,7 @@ async function compileAnalyticFields(text,roundedMode){
   }
   need(usedVolumes.size===Object.keys(pkg.model.volumes).length);
   const geometry={ids,model:opened.model,appearance:opened.appearanceSha256,data:new Float32Array(data),...(motif?{stride:analyticMotifPartFloats}:{})};
-  if(roundedMode==="relief"){
+  if(roundedMode==="relief"||roundedMode==="viewer"&&hasRelief){
     need(hasRelief);
     return {rounded:{geometry,rounding:new Float32Array(rounding)},reliefData:new Uint32Array(reliefData)};
   }
@@ -2586,7 +2591,7 @@ function activeRounding(packet){
   return packet.rounding instanceof Float32Array&&packet.rounding.some((v,i)=>i%8===0&&v>0);
 }
 export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,height}){
-  const data=packet?.data,stride=packetStride(packet);
+  const base=packet?.rounded?.geometry??packet?.geometry??packet,data=base?.data,stride=packetStride(base);
   if(!(data instanceof Float32Array)||!data.length||!validStride(stride)||data.length%stride||
     ![yaw,pitch,zoom,...pan].every(Number.isFinite)||Math.abs(yaw)>1e6||Math.abs(pitch)>1.5||
     zoom<.3||zoom>100||pan.length!==3||pan.some(v=>Math.abs(v)>64)||
@@ -2601,7 +2606,7 @@ export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,heigh
     shapes.push({kind:"box",center,half});
   }
   // The conservative sphere AABB uses its full radius, exactly as surfaceCamera.
-  const camera=surfaceCamera({shapes},yaw,pitch,zoom,width,height,pan);
+  const camera=surfaceCamera(packet?.reliefData?analyticPacketFit(packet):{shapes},yaw,pitch,zoom,width,height,pan);
   const a=camera(0,0),x=camera(1,0),y=camera(0,1);
   const dx=x.o.map((v,i)=>v-a.o[i]),dy=y.o.map((v,i)=>v-a.o[i]);
   for(const px of [0,width-1])for(const py of [0,height-1])
@@ -2610,31 +2615,46 @@ export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,heigh
 }
 export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
   // Freeze the model snapshot for this GPU session.
-  const base=packet.geometry??packet,stride=packetStride(base),snapshot={data:base.data.slice(),stride};
+  const rounded=packet.rounded??packet,base=rounded.geometry??rounded,stride=packetStride(base);
+  const snapshot={data:base.data.slice(),stride,ids:base.ids.slice()};
   seatNeed(validStride(stride),"E_ANALYTIC_SUBSET");
-  if(packet.geometry)seatNeed(packet.rounding instanceof Float32Array&&packet.rounding.length===base.data.length/stride*8,"E_ANALYTIC_SUBSET");
-  const rounding=activeRounding(packet)?packet.rounding.slice():null;
-  const shader=rounding?(stride===analyticMotifPartFloats?roundedMotifFrameShader:roundedAnalyticFrameShader):
-    (stride===analyticMotifPartFloats?analyticMotifFrameShader:analyticFrameShader);
-  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(snapshot,camera),onLoss,snapshot.data,3,rounding);
+  const hasRelief=packet.rounded!==undefined;
+  if(rounded.geometry)seatNeed(rounded.rounding instanceof Float32Array&&rounded.rounding.length===base.data.length/stride*8,"E_ANALYTIC_SUBSET");
+  if(hasRelief){
+    seatNeed(packet.reliefData instanceof Uint32Array&&packet.reliefData.length===base.ids.length*reliefWords,"E_ANALYTIC_SUBSET");
+    base.ids.forEach((_,i)=>unpackRelief(packet.reliefData,i));
+  }
+  const relief=hasRelief?packet.reliefData.slice():null;
+  const rounding=hasRelief||activeRounding(rounded)?rounded.rounding.slice():null;
+  const motif=stride===analyticMotifPartFloats;
+  const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
+    rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
+  const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
+  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.
 // This is a bounded analytic subset, not admission of arbitrary FGM programs.
 export const analyticBundleLimit=65536;
 export function analyticPacketFit(packet){
-  const base=packet.geometry??packet,data=base.data,shapes=[],stride=packetStride(base);
+  const base=packet.rounded?.geometry??packet.geometry??packet,data=base.data,shapes=[],stride=packetStride(base);
   seatNeed(validStride(stride)&&data.length%stride===0,"E_ANALYTIC_SUBSET");
   for(let k=0;k<data.length;k+=stride){
-    shapes.push({kind:"box",center:Array.from(data.subarray(k,k+3)),half:Array.from(data.subarray(k+4,k+7))});
+    const half=Array.from(data.subarray(k+4,k+7));
+    if(packet.reliefData){
+      const {A}=reliefBounds(unpackRelief(packet.reliefData,k/stride),[1,0,0]);
+      const kind=data[k+3],m=Math.min(half[0],half[1]);
+      for(let i=0;i<3;i++)half[i]+=kind===3&&i<2?half[i]*A/m:A;
+    }
+    shapes.push({kind:"box",center:Array.from(data.subarray(k,k+3)),half});
   }
   return {shapes};
 }
 export async function admitAnalyticBundle(text){
   seatNeed(typeof text==="string"&&encoder.encode(text).byteLength<=analyticBundleLimit,"E_ANALYTIC_BUNDLE_SIZE");
-  const packet=await compileAnalyticFields(text,"auto");
+  const packet=await compileAnalyticFields(text,"viewer");
   // Admission includes camera feasibility at the default view, not all navigation.
-  analyticGpuCamera(packet.geometry??packet,{yaw:Math.PI/4,pitch:Math.asin(1/Math.sqrt(3)),zoom:1,width:280,height:210});
+  analyticGpuCamera(packet,{yaw:Math.PI/4,pitch:Math.asin(1/Math.sqrt(3)),zoom:1,width:280,height:210});
   return {text,digest:await sha256(text),packet,fit:analyticPacketFit(packet)};
 }
 export async function readAnalyticBundleBytes(bytes){
@@ -2645,10 +2665,10 @@ export async function readAnalyticBundleBytes(bytes){
 export function renderAnalyticPacket(packet,yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
   seatNeed(Number.isInteger(w)&&Number.isInteger(h)&&w>=1&&h>=1&&w<=840&&h<=630&&zoom>=.3&&zoom<=100,"E_ANALYTIC_VIEW");
   const camera=surfaceCamera(analyticPacketFit(packet),yaw,pitch,zoom,w,h,pan);
-  const rounded=activeRounding(packet),base=packet.geometry??packet;
+  const relief=packet.rounded!==undefined,rounded=activeRounding(packet),base=packet.geometry??packet;
   const data=new Uint8ClampedArray(w*h*4),counts={HIT:0,MISS:0,UNRESOLVED:0,inferred:0};
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
-    const {o,d}=camera(x,y),hit=rounded?traceRoundedAnalyticPacket(packet,o,d):traceAnalyticPacket(base,o,d);
+    const {o,d}=camera(x,y),hit=relief?traceReliefAnalyticPacket(packet,o,d):rounded?traceRoundedAnalyticPacket(packet,o,d):traceAnalyticPacket(base,o,d);
     counts[hit.status]++;if(hit.inferred)counts.inferred++;
     data.set([...(hit.rgb??(hit.status==="MISS"?[18,27,40]:[212,156,79])),255],4*(y*w+x));
   }
@@ -2668,7 +2688,7 @@ export function paintAnalyticPacket(ctx,packet,yaw,pitch,zoom,pan){
 export async function expandAnalyticDetail(baseText,recipeText){
   const code="E_ANALYTIC_DETAIL",need=v=>seatNeed(v,code),fields=(v,k)=>seatFields(v,k,code);
   const base=await admitAnalyticBundle(baseText),rule=seatReadCanonical(recipeText,code);
-  need(!base.packet.geometry); // scaling of rounded resources is a separate contract
+  need(!base.packet.geometry&&!base.packet.rounded); // scaling of rounded/relief resources is a separate contract
   fields(rule,["format","parent","template","namespace","origin","scale","depth","children","region"]);
   need(rule.format==="fgm-analytic-detail/1"&&rule.parent===base.digest&&identifier(rule.template)&&
     typeof rule.namespace==="string"&&/^[a-z][a-z0-9_]{0,11}$/.test(rule.namespace));
@@ -2766,3 +2786,52 @@ export async function buildCurrentSeatBundle(){
   if(await sha256(text)!=="23cc5c7f1e5d9e44982fa4556816d7c992bd9b7a38e280c4a37b73cc32d495b2")throw Error("E_CURRENT_SEAT_IDENTITY");
   return text;
 }
+
+/* Generic bounded relief derivation. No source pixels, class names or part IDs
+ * select geometry; IDs only distinguish stable seed streams. Existing profile
+ * with relief is rejected rather than silently overwritten. */
+export async function deriveAnalyticReliefBundle(source){
+  const base=await admitAnalyticBundle(source),code="E_ANALYTIC_RELIEF_DERIVE";
+  seatNeed(!base.packet.rounded,code);
+  const b=JSON.parse(source),pkg=JSON.parse(b.package),app=JSON.parse(b.appearance);
+  const previousVolumes=pkg.model.volumes,previousResources=b.resources;
+  const policy={rounding_fraction:.05,amplitude_fraction:.02,frequency:4,decay:.25,octaves:4};
+  pkg.generation={algorithm:"analytic_relief",version:"1.0.0",parameters:policy,resources:{parent:base.digest}};
+  pkg.model.seed=await sha256(seatCanonical(["fgm:seed:1",{generation:pkg.generation,purpose:"model"}]));
+  pkg.model.volumes={};b.resources={};
+  for(const [i,c] of pkg.model.contributions.entries()){
+    const p=c.field.program,nodes=new Map(p.nodes.map(n=>[n.id,n])),root=nodes.get(p.root);
+    let primitive,resource,feature;
+    if(root.op==="volume"){
+      const desc=previousVolumes[root.source],old=JSON.parse(previousResources[desc.sha256]);
+      if(desc.format==="analytic_relief_v1"){seatNeed(old.relief===null,code);resource=old;primitive=old.primitive;feature=old.feature_min;}
+      else primitive={kind:"axis_sector",center:old.center,half:old.half,ratio:old.ratio,angle:old.angle};
+    }else{
+      const center=nodes.get(root.offset).value,shape=nodes.get(root.field);
+      if(shape.op==="box")primitive={kind:"box",center,half:nodes.get(shape.halfSize).value};
+      else {const sphere=nodes.get(shape.left),slab=nodes.get(shape.right);
+        primitive={kind:"clipped_sphere",center,radius:nodes.get(sphere.radius).value,clip:nodes.get(slab.halfSize).value[2]};}
+    }
+    if(!resource){
+      const p=primitive;
+      feature=p.kind==="box"?2*Math.min(...p.half):p.kind==="clipped_sphere"?2*p.clip:
+        Math.min(2*p.half[2],Math.min(...p.half.slice(0,2))*(1-p.ratio),2*Math.min(...p.half.slice(0,2))*p.ratio*Math.sin(p.angle*Math.PI/180));
+      const width=Math.min(.125,feature*policy.rounding_fraction);
+      resource={primitive,feature_min:feature,rounding:{width:width>=1/1024?width:0},mask:{kind:"all"},relief:null};
+    }
+    resource.relief={anchor:[0,0,0],unit:Math.max(.25,Math.min(64,feature)),frequency:policy.frequency,
+      amplitude:Math.min(.125,feature*policy.amplitude_fraction),decay:policy.decay,octaves:policy.octaves,
+      seeds:await deriveReliefSeeds(pkg.model.seed,c.id,policy.octaves)};
+    const raw=seatCanonical(resource),digest=await sha256(raw),name="relief_"+i;
+    pkg.model.volumes[name]={format:"analytic_relief_v1",sha256:digest};b.resources[digest]=raw;
+    c.field.program={version:"fgm-0",nodes:[{id:"body",op:"volume",source:name}],root:"body"};
+  }
+  b.format="fgm-analytic-bundle/1";
+  if(app.version===1)app.format="fgm-analytic-appearance/1";
+  app.model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
+  app.seed=await sha256(seatCanonical(["fgm:seed:1",{generation:pkg.generation,purpose:"surface"}]));
+  b.package=seatCanonical(pkg);b.appearance=seatCanonical(app);b.appearance_sha256=await sha256(b.appearance);
+  const text=seatCanonical(b);await admitAnalyticBundle(text);return text;
+}
+export const reliefSeatRevision="mars27_relief_a8";
+export async function buildReliefSeatBundle(){return deriveAnalyticReliefBundle(await buildCurrentSeatBundle());}

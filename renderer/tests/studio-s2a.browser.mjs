@@ -513,16 +513,16 @@ try{
       const latest=gallery.locator("#gallery-gpu-preview");
       const waitLatest=()=>gallery.waitForFunction(()=>document.querySelector("#gallery-gpu-preview").dataset.revision==="mars27_motifs_a7b1"&&document.querySelector("#gallery-gpu-preview").dataset.state==="READY",null,{timeout:60000});
       await waitLatest();
-      assert.equal(await latest.isVisible(),true);assert.equal(await gallery.locator("#gallery-select option").count(),1);
+      assert.equal(await latest.isVisible(),true);assert.equal(await gallery.locator("#gallery-select option").count(),2);
       assert.equal(await gallery.locator("#gallery-micro").isVisible(),false);assert.equal(await gallery.locator("#gallery-source-input").isVisible(),false);
       const currentFrame=await latest.screenshot();
       await gallery.locator("#model-gallery details summary").click();
       const exact=await g1Save(gallery,"#gallery-export");assert.equal(createHash("sha256").update(exact).digest("hex"),"23cc5c7f1e5d9e44982fa4556816d7c992bd9b7a38e280c4a37b73cc32d495b2");
       await gallery.locator("#gallery-archive").check();
-      assert.equal(await gallery.locator("#gallery-select option").count(),3);
+      assert.equal(await gallery.locator("#gallery-select option").count(),4);
       await gallery.locator("#gallery-select").selectOption("mars27_r1");await waitFrame(0);
       await gallery.locator("#gallery-archive").uncheck();await waitLatest();
-      assert.equal(await gallery.locator("#gallery-select option").count(),1);
+      assert.equal(await gallery.locator("#gallery-select option").count(),2);
       assert.deepEqual(await latest.screenshot(),currentFrame);
       console.log("STUDIO_CURRENT_GALLERY_PASS",{oneCurrent:true,archiveReturn:true,exactExport:true});
       const roundedResource=await gallery.evaluate(async()=>{
@@ -937,6 +937,34 @@ try{
         console.log("STUDIO_A8B3B2_GALLERY_PASS",{exactExport:true,duplicate:true,zoom100:true,deviceLoss:true,retry:true,freshPage:true,zeroExact:true,sharedViewer:true});
       }
 
+
+      // A8: same viewer admits a generic derived bundle, not a seat-specific renderer.
+      {
+        const derived=await gallery.evaluate(async text=>{
+          const {deriveAnalyticReliefBundle}=await import("/r05-view.mjs");
+          const a=await deriveAnalyticReliefBundle(text),b=await deriveAnalyticReliefBundle(text);
+          if(a!==b)throw Error("A8_DERIVATION_NONDETERMINISTIC");return a;
+        },imported.toString("utf8"));
+        const bytes=Buffer.from(derived),id="import_"+hash(bytes);
+        await changeGpu(()=>upload(bytes,"generic-relief.json"));
+        assert.equal(await gpuCanvas.getAttribute("data-revision"),id);
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
+        const first=await gpuCanvas.screenshot();assert.notDeepEqual(first,customGpu);
+        await changeGpu(()=>gallery.locator("#gallery-100x").click());
+        assert.equal(await gpuCanvas.getAttribute("data-zoom"),"100");
+        await changeGpu(()=>gallery.locator("#gallery-reset").click());
+        assert.deepEqual(await gpuCanvas.screenshot(),first);
+        await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),bytes);await summary.click();
+        await change(()=>chooseBackend("cpu"));
+        assert.equal(await canvas.getAttribute("data-backend"),"cpu");
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
+        await changeGpu(()=>chooseBackend("auto"));assert.deepEqual(await gpuCanvas.screenshot(),first);
+        await changeGpu(()=>gallery.locator("#gallery-select").selectOption("mars27_relief_a8"));
+        assert.equal(await gpuCanvas.getAttribute("data-revision"),"mars27_relief_a8");
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
+        await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+        console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
+      }
 
       // A7a: materialized constructive data is imported through the same viewer.
       const detail=await gallery.evaluate(async()=>{

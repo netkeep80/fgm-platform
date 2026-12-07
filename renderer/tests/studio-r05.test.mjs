@@ -1071,9 +1071,9 @@ test("A8-C1 deterministic geometric displacement, gradients and seed binding",as
   }
   const valid=bundle(good),opened=await openSeatResearchBundle(valid);
   assert.notEqual(opened.model,(await openSeatResearchBundle(text)).model);
-  await assert.rejects(()=>admitAnalyticBundle(valid),/E_ANALYTIC_SUBSET/);
+  assert.ok((await admitAnalyticBundle(valid)).packet.reliefData instanceof Uint32Array);
   await assert.rejects(()=>openSeatResearchBundle(bundle({...good,relief:{...good.relief,seeds}})),/E_SEAT_BUNDLE/);
-  console.log("STUDIO_A8C1_RELIEF_PASS",JSON.stringify({checked:2048,changed,protectedCount,regular,maxGrad,maxTail,signChanges,inward,outward,seedBinding:true,viewerReject:true}));
+  console.log("STUDIO_A8C1_RELIEF_PASS",JSON.stringify({checked:2048,changed,protectedCount,regular,maxGrad,maxTail,signChanges,inward,outward,seedBinding:true,viewerAdmitted:true}));
 });
 
 
@@ -1210,7 +1210,7 @@ test("A8-C2a compiler preserves the exact seed words and resource field",async()
   assert.ok(seeds.some(x=>Math.fround(x)!==x));
   assert.equal(packet.geometry,undefined);
   await assert.rejects(()=>compileRoundedAnalyticPacket(bundle),/E_ANALYTIC_SUBSET/);
-  await assert.rejects(()=>admitAnalyticBundle(bundle),/E_ANALYTIC_SUBSET/);
+  assert.deepEqual((await admitAnalyticBundle(bundle)).packet.reliefData,packet.reliefData);
   await assert.rejects(()=>compileReliefAnalyticPacket(source),/E_ANALYTIC_SUBSET/);
   const exact=await prepareAnalyticReliefResource(pkg.model.volumes.relief,raw);
   let maxField=0,maxGradient=0,checked=0;
