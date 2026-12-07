@@ -8,7 +8,7 @@ const $ = id => document.getElementById(id);
 const fields = ["map","loft","pck","tab","palette"];
 let selected = new Map(), activeWorker = null, activeController = null, generation = 0, result = null;
 let sourceMode = "empty", catalog = null, inspectedMap = null;
-let selectedPlacement=null,placementPage=null,placementEpoch=0,placementLoading=null;
+let selectedPlacement=null,placementPage=null,placementEpoch=0,placementLoading=null,choosingPlacement=false;
 let objectDraft=null,objectLastError="";
 const mapMenu = $("catalog-map"), elementMenu = $("catalog-element");
 const thumbnailPicker = new ElementSpritePicker({
@@ -59,6 +59,15 @@ function updateRunButton() {
     ((Boolean(selectedPlacement) && selectedPlacement.tile[2]===placementPage.floor) ||
      type?.tile[2]===placementPage.floor));
   $("run").disabled=Boolean(activeWorker) || !bound;
+  // Do not advertise a runnable selected type when its representative is on
+  // another floor or the verified R02 page has not arrived.
+  if(sourceMode==="catalog"&&inspectedMap?.elements.has(elementMenu.value)&&
+     ["READY","BLOCKED"].includes($("status").dataset.state)){
+    const representative=inspectedMap.elements.get(elementMenu.value);
+    if(activeWorker||!pageReady)setState("BLOCKED","Ожидание проверенной страницы R02");
+    else if(!bound)setState("BLOCKED","Выбранный тип находится на этаже Z="+representative.tile[2]+". Выберите этот этаж или размещение.");
+    else setState("READY","Элемент готов к реконструкции");
+  }
 }
 // Owner-issued Source evidence: a native-verified R05 is never inferred from an OBJ frame.
 function u5SourceEvidence(){
@@ -498,7 +507,8 @@ function renderPlacementPage(page) {
         entry.dataset===placement.dataset && entry.record===placement.record &&
         entry.rightHalf===placement.rightHalf);
       if(position<0){$("source-placement-status").textContent="E_STUDIO_PLACEMENTS_TYPE";return}
-      thumbnailPicker.choose(position);
+      choosingPlacement=true;
+      try{thumbnailPicker.choose(position)}finally{choosingPlacement=false}
       selectedPlacement=placement;
       for(const b of buttons)b.setAttribute("aria-pressed",String(b===button));
       renderSelectedPlacement();
@@ -642,8 +652,19 @@ elementMenu.addEventListener("change",()=>{
   invalidateRun();
   const element=inspectedMap?.elements.get(elementMenu.value);
   $("catalog-summary").textContent=element?element.name+" · экземпляров на карте: "+element.instances+".":"Выберите элемент.";
-  setState("READY",element?"Элемент готов к реконструкции":"Ожидание выбора элемента");
+  setState("READY",element?"Элемент выбран":"Ожидание выбора элемента");
+  // A direct type choice on a verified stable page should open its native
+  // representative floor. An occurrence choice must retain its actual tile.
+  // A gated page recovery retains the existing exact request contract.
   if(retry)void loadPlacementPage(retry.floor,retry.offset);
+  else if(!choosingPlacement&&element&&placementPage&&
+    placementPage.sourceDigest===inspectedMap.sourceDigest&&
+    String(placementPage.floor)===$("source-floor").value&&
+    element.tile[2]!==placementPage.floor){
+    $("source-floor").value=String(element.tile[2]);
+    void loadPlacementPage(element.tile[2],0);
+  }
+  updateRunButton();
 });
 async function verifyPack(pack, tile) {
   if(!pack || typeof pack!=="object")throw Error("E_STUDIO_RESULT");
@@ -2729,7 +2750,7 @@ u6Node("project-apply").addEventListener("click",()=>{
       renderInfo.textContent="CPU · вычисляется кадр"+(gpuFailure?" · причина: "+gpuFailure:"");
       canvas.setAttribute("aria-busy","true");
       let result;
-      try{result=await paintMarsMicro(ctx,image,fit,yaw,pitch,zoom,pan,cancelled)}
+      try{result=await paintMarsMicro(ctx,null,fit,yaw,pitch,zoom,pan,cancelled)}
       catch(error){
         if(!cancelled()){
           canvas.removeAttribute("aria-busy");detail.textContent="Эксперимент не выполнен: "+error.message+" · показан прежний кадр";
@@ -2742,7 +2763,7 @@ u6Node("project-apply").addEventListener("click",()=>{
     }else{
       delete canvas.dataset.detail;delete canvas.dataset.microPixels;delete canvas.dataset.backend;renderInfo.textContent="Детализация не активна."
       if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
-      else paintObservedOptical(ctx,image,fit,yaw,pitch,zoom,mode==="origin",pan);
+      else paintObservedOptical(ctx,mode==="origin"?image:null,fit,yaw,pitch,zoom,mode==="origin",pan);
     }
     canvas.removeAttribute("aria-busy");
     $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";canvas.dataset.zoom=String(zoom);
@@ -2757,7 +2778,7 @@ u6Node("project-apply").addEventListener("click",()=>{
     $("gallery-original").hidden=true;$("gallery-metrics").textContent="Оригинальные данные не загружены.";
     $("gallery-compare").disabled=true;$("gallery-origin").disabled=true;
     $("gallery-export").disabled=true;
-    status.dataset.state="GEOMETRY";status.textContent="Геометрия · для исходного цвета выберите папку UFO";
+    status.dataset.state="GEOMETRY";status.textContent="Геометрическая гипотеза R1 · поверхность не восстановлена";
     gpuFailure="";stopGpu();resetView();
   }
   function cancel(){epoch++;controller?.abort();worker?.terminate();controller=null;worker=null}
@@ -2795,12 +2816,12 @@ u6Node("project-apply").addEventListener("click",()=>{
       const nextModel=await agentPrototypePackage(nextFit,proof.r05_visual_sha256,proof.model_sha256);
       current();image=visual;fit=nextFit;comparison=nextComparison;model=nextModel;
       $("gallery-export").disabled=false;
-      status.dataset.state="READY";status.textContent="Исходный цвет · задняя сторона предположительна";
+      status.dataset.state="READY";status.textContent="Оригинал проверен для сравнения · самостоятельная поверхность не восстановлена";
       $("gallery-compare").disabled=false;$("gallery-origin").disabled=false;
       $("gallery-metrics").textContent=JSON.stringify({revision:item.prototype.revision,IoU:fit.score.common/fit.score.union,...comparison.counts,fullRgbError:comparison.newError},null,2);
       paintCatalogSprite($("gallery-original"),{indices:visual.indices,palette:visual.sprite.palette_rgb8});
       resetView();
-    }catch(error){if(token===epoch){neutral();status.dataset.state="ERROR";status.textContent="Цвет не привязан: "+error.message+". 3D-форма доступна."}}
+    }catch(error){if(token===epoch){neutral();status.dataset.state="ERROR";status.textContent="Оригинал не привязан: "+error.message+". 3D-форма доступна."}}
     finally{localWorker?.terminate();if(token===epoch){worker=null;controller=null}}
   }
   function choose(){entry=publishedPrototypes.find(p=>p.prototype.revision===select.value)||publishedPrototypes[0];if(!entry)return;
