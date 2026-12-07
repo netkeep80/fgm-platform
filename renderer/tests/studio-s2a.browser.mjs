@@ -778,6 +778,73 @@ try{
       console.log("STUDIO_R2_GALLERY_100X_LOCAL_SOURCE_PASS");
     }finally{await gallery.close()}
   }finally{await g1Page.close();await rm(g1Dir,{recursive:true,force:true})}
+  // R4c: bounded, matched workload on the same Chromium and adapter.
+  // This is a latency comparison of distinct implementations, not a proof
+  // of equivalence or a required speed ratio. No changes to Studio UI.
+  const timingPage=await network.context.newPage();
+  try{
+    await timingPage.goto(url);
+    const timing=await timingPage.evaluate(async()=>{
+      const {agentShapes,publishedPrototypes,renderMarsMicro,marsGpuCamera,marsMicroLevels,createMarsMicroGpu}=await import("/r05-view.mjs");
+      const fit={shapes:agentShapes(publishedPrototypes[0].prototype)};
+      const width=280,height=210,pan=[.09375,-.09375,1.6875],yaw=Math.PI/4,pitch=1.2;
+      const canvas=document.createElement("canvas");
+      canvas.width=width;canvas.height=height;
+      Object.assign(canvas.style,{position:"fixed",top:"0",left:"0",width:width+"px",height:height+"px",
+        minWidth:width+"px",maxWidth:width+"px",minHeight:height+"px",maxHeight:height+"px",padding:"0",border:"0",zIndex:"2147483647"});
+      document.body.appendChild(canvas);
+      let session;
+      try{
+        const initStart=performance.now();
+        session=await createMarsMicroGpu(canvas,fit);
+        const initMs=performance.now()-initStart;
+        const rows=[];
+        const cpuFrame=zoom=>{
+          const start=performance.now(),frame=renderMarsMicro(null,fit,yaw,pitch,zoom,width,height,pan);
+          const ms=performance.now()-start;
+          // Consume the completed buffer outside the timing interval.
+          let checksum=2166136261;
+          for(const b of frame.data)checksum=Math.imul(checksum^b,16777619)>>>0;
+          return {ms,levels:frame.levels,bytes:frame.data.byteLength,counts:frame.counts,checksum};
+        };
+        const gpuFrame=async zoom=>{
+          const start=performance.now(),frame=await session.render({yaw,pitch,zoom,pan});
+          return {...frame,wallMs:performance.now()-start};
+        };
+        const stats=a=>{const s=[...a].sort((a,b)=>a-b);return {samples:a,min:s[0],median:s[1],max:s[2]}};
+        for(const zoom of [1,10,100]){
+          const levels=marsMicroLevels(zoom),params=marsGpuCamera({yaw,pitch,zoom,pan,width,height});
+          const warmCpu=cpuFrame(zoom),warmGpu=await gpuFrame(zoom),cpu=[],gpu=[],wall=[];
+          for(let k=0;k<3;k++){
+            // Alternate ordering to limit systematic scheduling bias.
+            let c,g;
+            if(k%2===0){c=cpuFrame(zoom);g=await gpuFrame(zoom)}
+            else{g=await gpuFrame(zoom);c=cpuFrame(zoom)}
+            if(c.levels!==levels||g.levels!==levels||c.bytes!==width*height*4||g.uniformBytes!==64||
+              c.checksum!==warmCpu.checksum||JSON.stringify(c.counts)!==JSON.stringify(warmCpu.counts))
+              throw Error("E_R4C_FRAME_CONTRACT "+JSON.stringify({zoom,c,g,warmCpu}));
+            if(![c.ms,g.ms,g.wallMs].every(x=>Number.isFinite(x)&&x>0))
+              throw Error("E_R4C_TIMING");
+            cpu.push(c.ms);gpu.push(g.ms);wall.push(g.wallMs);
+            // Yield after each completed frame pair, outside the measurements.
+            await new Promise(resolve=>requestAnimationFrame(resolve));
+          }
+          if(warmCpu.levels!==levels||warmGpu.levels!==levels||params.byteLength!==64)throw Error("E_R4C_WARMUP");
+          const cs=stats(cpu),gs=stats(gpu);
+          rows.push({zoom,levels,cpu:cs,gpuQueue:gs,gpuWall:stats(wall),
+            observedLatencyRatio:cs.median/gs.median,cpuCounts:warmCpu.counts,cpuChecksum:warmCpu.checksum,
+            warmup:{cpuMs:warmCpu.ms,gpuMs:warmGpu.ms}});
+        }
+        return {width,height,yaw,pitch,pan,source:"none",adapter:session.adapter,initMs,rows};
+      }finally{session?.dispose();canvas.remove()}
+    });
+    assert.equal(timing.rows.length,3);
+    assert.deepEqual(timing.rows.map(r=>r.levels),[0,2,3]);
+    assert.deepEqual(timing.rows.map(r=>r.cpu.samples.length),[3,3,3]);
+    assert.equal(timing.rows[2].cpuCounts.micro,58800);
+    console.log("STUDIO_R4C_MATCHED_LATENCY_PASS",JSON.stringify(timing));
+  }finally{await timingPage.close()}
+
   // Negative source identity: valid bytes are not enough when the binding is wrong.
   await page.locator("#sprite-dataset").fill("UNKNOWN");
   await page.locator("#run").click();
