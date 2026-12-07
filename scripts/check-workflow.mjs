@@ -107,6 +107,24 @@ function checkWorkflowGate(workflow) {
     must(eq(node(releasePermissions,name),value));
   const concurrency=map(node(release,"concurrency"),["group","cancel-in-progress"]);
   must(eq(node(concurrency,"group"),"fgm-platform-pages")&&eq(node(concurrency,"cancel-in-progress"),false));
+  // A rerun shares its run ID with earlier attempts. Pages resolves by
+  // artifact name, so bind both sides to the same attempt-specific name.
+  const releaseSteps=node(release,"steps");must(isSeq(releaseSteps));
+  const namedReleaseStep=name=>{
+    const found=releaseSteps.items.filter(s=>isMap(s)&&eq(node(s,"name"),name));
+    must(found.length===1);return found[0];
+  };
+  for(const [upload,deploy,path,prefix] of [
+    ["Upload exactly the admitted site","Deploy admitted Platform site","renderer/build/selected/site","github-pages"],
+    ["Upload authenticated fallback after failed publication","Restore the prior verified Platform site","renderer/build/previous/site","github-pages-fallback"]
+  ]){
+    const u=namedReleaseStep(upload),d=namedReleaseStep(deploy);
+    const artifact=prefix+"-$"+"{{ github.run_attempt }}";
+    must(eq(node(u,"uses"),"actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b"));
+    must(eq(node(d,"uses"),"actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"));
+    const uw=map(node(u,"with"),["path","name"]),dw=map(node(d,"with"),["artifact_name"]);
+    must(eq(node(uw,"path"),path)&&eq(node(uw,"name"),artifact)&&eq(node(dw,"artifact_name"),artifact));
+  }
   const job=map(node(jobs,"repo-guard"),["name","runs-on","steps","if"]);
   must(eq(node(job,"name"),"RepoGuard exact BASE/HEAD")&&eq(node(job,"runs-on"),"ubuntu-24.04"));
   const steps=node(job,"steps");
