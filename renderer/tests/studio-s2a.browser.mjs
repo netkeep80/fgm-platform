@@ -948,6 +948,9 @@ try{
         const bytes=Buffer.from(derived),id="import_"+hash(bytes);
         await changeGpu(()=>upload(bytes,"generic-relief.json"));
         assert.equal(await gpuCanvas.getAttribute("data-revision"),id);
+        const raster=await gpuCanvas.evaluate(c=>({width:c.width,height:c.height,raster:c.dataset.raster}));
+        assert.ok(raster.width>280&&raster.width<=840&&raster.height*4===raster.width*3);
+        assert.equal(raster.raster,raster.width+"×"+raster.height);
         assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
         const first=await gpuCanvas.screenshot();assert.notDeepEqual(first,customGpu);
         await changeGpu(()=>gallery.locator("#gallery-100x").click());

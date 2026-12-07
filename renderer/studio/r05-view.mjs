@@ -991,11 +991,21 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   return createGalleryGpu(canvas,marsMicroGpuShader,marsGpuCamera,onLoss);
 }
 // Common Canvas session; the model-specific inputs are shader and camera.
-async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null){
-  const {width,height}=canvas;
-  cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
+export function analyticRasterSize(cssWidth,dpr=1,software=false){
+  seatNeed(Number.isFinite(cssWidth)&&cssWidth>0&&Number.isFinite(dpr)&&dpr>0,"E_ANALYTIC_RASTER");
+  const width=Math.max(280,Math.min(software?420:840,4*Math.ceil(cssWidth*Math.min(dpr,2)/4)));
+  return {width,height:width*3/4};
+}
+async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null,viewport=null){
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
+  if(viewport&&reliefData){
+    const info=adapter.info,software=info?.isFallbackAdapter===true||/swiftshader|llvmpipe|software/i.test([info?.architecture,info?.device,info?.description].join(" "));
+    const size=analyticRasterSize(viewport.cssWidth,viewport.dpr,software);
+    canvas.width=size.width;canvas.height=size.height;
+  }else if(viewport){canvas.width=280;canvas.height=210;}
+  const {width,height}=canvas;
+  cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
   const device=await adapter.requestDevice();
   let context,texture,uniform,modelBuffer,roundingBuffer,reliefBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
   device.addEventListener("uncapturederror",event=>{uncaptured=event.error?.message??"unknown GPU error"});
@@ -1074,7 +1084,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
             stage="queue-completion";await device.queue.onSubmittedWorkDone();
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
-          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start};
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height};
         }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
         finally{busy=false;if(!lost)stage="idle"}
       }};
@@ -2044,7 +2054,7 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
       A=A??evaluate(a);Z=Z??evaluate(z);
       if(!A||!Z||A.value< -guard)return unknown();
       const bound=derivative(a,z,A,Z,M);
-      if(A.value>guard&&Z.value>guard){
+      if(relief&&A.value>guard&&Z.value>guard){
         const reverse=derivative(a,z,Z,A,M,dir.map(v=>-v),-maskSlope);
         if(M.value>Math.max(0,bound.upper,reverse.upper)*(z-a)/2+guard||
           A.value>Math.max(0,reverse.upper)*(z-a)/2+guard&&Z.value>Math.max(0,bound.upper)*(z-a)/2+guard)return miss();
@@ -2658,7 +2668,7 @@ export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,heigh
     if(camera(px,py).o.some(v=>Math.abs(v)>511.99))throw Error("E_ANALYTIC_GPU_CAMERA_DOMAIN");
   return new Float32Array([...a.o,0,...dx,0,...dy,0,...a.d,0]);
 }
-export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
+export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=null){
   // Freeze the model snapshot for this GPU session.
   const rounded=packet.rounded??packet,base=rounded.geometry??rounded,stride=packetStride(base);
   const snapshot={data:base.data.slice(),stride,ids:base.ids.slice()};
@@ -2675,7 +2685,7 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
   const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
-  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief);
+  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.
