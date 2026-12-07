@@ -525,6 +525,21 @@ try{
       assert.equal(await gallery.locator("#gallery-select option").count(),1);
       assert.deepEqual(await latest.screenshot(),currentFrame);
       console.log("STUDIO_CURRENT_GALLERY_PASS",{oneCurrent:true,archiveReturn:true,exactExport:true});
+      const roundedResource=await gallery.evaluate(async()=>{
+        const {prepareAnalyticReliefResource,sha256}=await import("/r05-view.mjs");
+        const text='{"feature_min":2,"mask":{"kind":"all"},"primitive":{"center":[0,0,0],"half":[1,1,1],"kind":"box"},"relief":null,"rounding":{"width":0.125}}';
+        const d={format:"analytic_relief_v1",sha256:await sha256(text)};
+        const evaluate=await prepareAnalyticReliefResource(d,text);
+        const edge=evaluate([.96875,.96875,0]),outside=evaluate([.99,.99,0]),face=evaluate([1,0,0]),center=evaluate([0,0,0]);
+        let reject=false;try{await prepareAnalyticReliefResource({...d,sha256:await sha256(text+" ")},text+" ")}catch{reject=true}
+        return {edge,outside,face,center,reject};
+      });
+      assert.equal(roundedResource.edge.value,0);
+      assert.ok(Math.abs(roundedResource.edge.normal[0]-Math.SQRT1_2)<1e-12);
+      assert.ok(Math.abs(roundedResource.edge.normal[1]-Math.SQRT1_2)<1e-12);
+      assert.ok(roundedResource.outside.value>0);assert.equal(roundedResource.face.value,0);
+      assert.equal(roundedResource.center.normal,null);assert.equal(roundedResource.reject,true);
+      console.log("STUDIO_A8B2_BROWSER_FIELD_PASS",{regular:true,changedOccupancy:true,canonicalReject:true});
       await gallery.locator("#gallery-archive").check();
       await gallery.locator("#model-gallery details summary").click();
       await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));

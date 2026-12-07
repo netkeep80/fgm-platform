@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -749,4 +749,110 @@ test("current gallery model is the exact fitted A7b.1 candidate",async()=>{
   const b=await openSeatResearchBundle(text);assert.equal(Object.values(b.appearance.parts).reduce((n,p)=>n+p.motifs.length,0),8);
   assert.notDeepEqual(renderAnalyticPacket(a.packet,.71,.43,1,64,48).data,renderAnalyticPacket(old.packet,.71,.43,1,64,48).data);
   console.log("STUDIO_CURRENT_SEAT_PASS",a.digest);
+});
+
+
+test("A8-B2 portable rounded resources, field and analytic gradient",async()=>{
+  const text=await buildCurrentSeatBundle(),old=await admitAnalyticBundle(text),b=JSON.parse(text),pkg=JSON.parse(b.package),a=JSON.parse(b.appearance);
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const box={kind:"box",center:[12.3125,12,3.0625],half:[1.25,1.25,1.3125]},
+    sphere={kind:"clipped_sphere",center:[12.125,11.875,6.75],radius:6.75,clip:2.625},
+    sector={kind:"axis_sector",center:[11,12,13.75],half:[5.75,5.75,8.5],ratio:.65,angle:52.5};
+  const all={kind:"all"},mask={kind:"halfspace",normal:[1,0,0],offset:0,width:1};
+  const resource=(primitive,width,feature_min,mask=all)=>({primitive,rounding:{width},feature_min,mask,relief:null});
+  const shapes={stem:resource(box,.125,2.5,mask),upper_plate:resource(sphere,.25,5.25),upright:resource(sector,.125,2)};
+  const bundle=async(shapes,change=()=>{})=>{
+    const env=structuredClone(b),p=structuredClone(pkg),app=structuredClone(a);
+    for(const c of p.model.contributions){
+      const shape=shapes[c.id];if(!shape)continue;
+      const name="rounded_"+c.id,raw=canonical(shape),sha=hash(raw);
+      p.model.volumes[name]={format:"analytic_relief_v1",sha256:sha};env.resources[sha]=raw;
+      c.field.program={version:"fgm-0",nodes:[{id:"body",op:"volume",source:name}],root:"body"};
+    }
+    if(shapes.upright){delete env.resources[p.model.volumes.sector.sha256];delete p.model.volumes.sector;}
+    change(p,env);
+    p.generation.resources={parent:old.digest};
+    p.model.seed=deriveSeed(p,"model");
+    app.model=identifyPackage(p).model;
+    env.package=serializePackage(p).toString("utf8");env.appearance=canonical(app);env.appearance_sha256=hash(env.appearance);
+    return canonical(env);
+  };
+  const rounded=await bundle(shapes),packet=await compileRoundedAnalyticPacket(rounded),opened=await openSeatResearchBundle(rounded);
+  assert.notEqual(opened.model,old.packet.model);
+  assert.equal(packet.geometry.model,opened.model);assert.deepEqual(packet.geometry.ids,old.packet.ids);
+  assert.equal(packet.geometry.data.byteLength,old.packet.data.byteLength);assert.equal(packet.rounding.byteLength,128);
+  assert.equal(packet.data,undefined); // cannot be sent to the old ray path
+  assert.deepEqual(traceAnalyticPacket(packet,[10,10,20],[0,0,-1]),{status:"UNRESOLVED"});
+  await assert.rejects(()=>admitAnalyticBundle(rounded),/E_ANALYTIC_SUBSET/);
+  await assert.rejects(()=>compileRoundedAnalyticPacket(text),/E_ANALYTIC_SUBSET/);
+  for(let i=0;i<packet.geometry.ids.length;i++){
+    assert.deepEqual(packet.geometry.data.slice(i*112,i*112+12),old.packet.data.slice(i*112,i*112+12));
+    assert.deepEqual(packet.geometry.data.slice(i*112+12,(i+1)*112),old.packet.data.slice(i*112+12,(i+1)*112));
+  }
+  const exact=preparePackage(opened.package,opened.resolveVolume);
+  let maxField=0,maxGradient=0,checked=0,regular=0,near=0,changed=0;
+  // This grid has a minimum hard-face switching margin >2*step.
+  const step=1e-6;
+  for(const [id,shape] of Object.entries(shapes)){
+    const index=packet.geometry.ids.indexOf(id),raw=canonical(shape);
+    const evaluate=await prepareAnalyticReliefResource({format:"analytic_relief_v1",sha256:hash(raw)},raw);
+    const p0=shape.primitive.center,h=shape.primitive.half??[shape.primitive.radius,shape.primitive.radius,shape.primitive.clip];
+    for(let x=0;x<18;x++)for(let y=0;y<16;y++)for(let z=0;z<12;z++){
+      const point=[x/17,y/15,z/11].map((v,i)=>p0[i]+h[i]*(2*v-1.00013));
+      const ref=evaluate(point),v=sampleRoundedAnalyticPacket(packet,index,point);
+      maxField=Math.max(maxField,Math.abs(ref.value-v.value));assert.ok(Math.abs(ref.value-v.value)<.00001);
+      if(Math.abs(ref.value)>1e-5)assert.equal(ref.value<0,v.value<0);else near++;
+      const whole=exact(point);
+      const expected=Math.min(...packet.geometry.ids.map((_,j)=>sampleRoundedAnalyticPacket(packet,j,point).value));
+      assert.ok(Math.abs(whole.value-expected)<.00001);
+      const oldValue=sampleAnalyticPacket(old.packet.data,index,point,[0,0,1],112)[0];
+      if(v.value-oldValue>1e-7)changed++;
+      if(v.gradient&&ref.gradient){
+        const numeric=[0,1,2].map(i=>{
+          const l=point.slice(),r=point.slice();l[i]-=step;r[i]+=step;
+          return (sampleRoundedAnalyticPacket(packet,index,r).value-sampleRoundedAnalyticPacket(packet,index,l).value)/(2*step);
+        });
+        const discrepancy=Math.hypot(...numeric.map((x,i)=>x-v.gradient[i]));
+        // Every reported regular gradient is tested; no discrepancy-based exclusion.
+        assert.ok(discrepancy<1e-5,JSON.stringify({id,point,discrepancy}));
+        maxGradient=Math.max(maxGradient,discrepancy);regular++;
+        if(v.normal)assert.ok(Math.abs(Math.hypot(...v.normal)-1)<1e-12);
+      }
+      checked++;
+    }
+  }
+  assert.ok(regular>9500&&changed>100);
+  // Analytic box with equal active planes, protected sharp edge, zero gradient at centre.
+  const bi=packet.geometry.ids.indexOf("stem"),p=box.center;
+  const v=sampleRoundedAnalyticPacket(packet,bi,[p[0]+1.25-.03125,p[1]+1.25-.03125,p[2]]);
+  assert.ok(Math.abs(v.value)<1e-12);assert.ok(v.normal&&Math.abs(v.normal[0]-Math.SQRT1_2)<1e-12&&Math.abs(v.normal[1]-Math.SQRT1_2)<1e-12);
+  const protectedEdge=sampleRoundedAnalyticPacket(packet,bi,[p[0]-1.25,p[1]+1.25,p[2]]);
+  assert.equal(protectedEdge.value,0);assert.equal(protectedEdge.gradient,null);
+  assert.equal(sampleRoundedAnalyticPacket(packet,bi,p).normal,null);
+  const zero=await compileRoundedAnalyticPacket(await bundle({stem:resource(box,0,2.5)}));
+  for(let i=0;i<100;i++){
+    const p=[10+i*.03,11+i*.02,3];
+    assert.equal(sampleRoundedAnalyticPacket(zero,bi,p).value,sampleAnalyticPacket(old.packet.data,bi,p,[0,0,1],112)[0]);
+  }
+  const valid=shapes.stem,raw=canonical(valid);
+  for(const invalid of [
+    {...valid,relief:{}},{...valid,feature_min:0},{...valid,feature_min:3},
+    {...valid,rounding:{width:.3}},{...valid,mask:{...mask,normal:[0,0,0]}},
+    {...valid,mask:{...mask,width:0}},{...valid,primitive:{...box,half:[0,1,1]}},
+    {...valid,primitive:{...sphere,clip:sphere.radius}},{...valid,primitive:{...sector,angle:91}},
+    {...valid,primitive:{...sector,ratio:1}},{...valid,extra:1}
+  ]){
+    const s=canonical(invalid);await assert.rejects(()=>prepareAnalyticReliefResource({format:"analytic_relief_v1",sha256:hash(s)},s));
+  }
+  for(const s of [raw+" ","\uFEFF"+raw,raw.replace('"width":0.125','"width":0.125,"width":0.125'),raw+"\u0000"])
+    await assert.rejects(()=>prepareAnalyticReliefResource({format:"analytic_relief_v1",sha256:hash(s)},s));
+  await assert.rejects(()=>prepareAnalyticReliefResource({format:"analytic_relief_v1",sha256:"0".repeat(64)},raw));
+  await assert.rejects(async()=>compileRoundedAnalyticPacket(await bundle({stem:resource(box,1e-8,2.5)})),/E_ANALYTIC_SUBSET/);
+  await assert.rejects(async()=>compileRoundedAnalyticPacket(await bundle({upper_plate:resource({...sphere,clip:sphere.radius-1e-12},.125,2)})),/E_ANALYTIC_SUBSET/);
+  await assert.rejects(async()=>compileRoundedAnalyticPacket(await bundle({stem:valid},(p,e)=>{
+    const d=p.model.volumes.rounded_stem;p.model.volumes.conflict={...d,format:"axis_sector_v1"};
+  })));
+  console.log("STUDIO_A8B2_ROUNDED_PACKET_PASS",JSON.stringify({checked,regular,near,changed,maxField,maxGradient,bytes:packet.rounding.byteLength,negative:19,oldViewerReject:true}));
 });
