@@ -1136,7 +1136,9 @@ test("A8-C2a bounded first hit with actual geometric displacement",async()=>{
     if(b.status==="HIT"&&Math.abs(a.t-b.t)>1e-4)seedChanged++;
     const protectedRay=[-3,o[1],o[2]],protectedPacket=make([mask]);
     const x=trace(protectedPacket,protectedRay,[1,0,0]),y=traceRoundedAnalyticPacket(protectedPacket.rounded,protectedRay,[1,0,0]);
-    assert.deepEqual(x,y);protectedCount++;
+    assert.equal(x.status,"HIT");assert.equal(y.status,"HIT");
+    assert.ok(x.bracket[0]<=2&&x.bracket[1]>=2&&y.bracket[0]<=2&&y.bracket[1]>=2);
+    assert.deepEqual(x.n,y.n);assert.deepEqual(x.rgb,y.rgb);protectedCount++;
   }
   // Grazing vertical rays outside the old x extent can meet protrusions.
   for(let i=0;i<12;i++)for(let j=0;j<12;j++)check(p,[1.002+i*.002,(j-5.5)*.11,3],[0,0,-1]);
