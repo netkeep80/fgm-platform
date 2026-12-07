@@ -1036,6 +1036,26 @@ test("A8-C1 deterministic geometric displacement, gradients and seed binding",as
     const v=full(p).value;if(v>1e-6)inward++;if(v< -1e-6)outward++;
   }
   assert.ok(inward>50&&outward>50);
+  // On this central patch the face is isolated by >r throughout [.94,1.06],
+  // mask=1, and |dh/dx|<=3*.04*3*(1+.5+.25+.125)=.675<1.
+  // Hence a unique actual surface root lies in the bracket.
+  let minShift=Infinity,maxShift=-Infinity,minSlope=Infinity,roots=0;
+  for(let i=0;i<25;i++)for(let j=0;j<25;j++){
+    const y=(i-12)*.06,z=(j-12)*.06;
+    let lo=.94,hi=1.06;
+    assert.ok(full([lo,y,z]).value<0&&full([hi,y,z]).value>0);
+    for(let k=0;k<40;k++){const mid=(lo+hi)/2;if(full([mid,y,z]).value<0)lo=mid;else hi=mid;}
+    const x=(lo+hi)/2,v=full([x,y,z]);assert.ok(Math.abs(v.value)<1e-12&&v.gradient&&v.gradient[0]>=.325-1e-12);
+    minSlope=Math.min(minSlope,v.gradient[0]);minShift=Math.min(minShift,x-1);maxShift=Math.max(maxShift,x-1);roots++;
+  }
+  assert.ok(minShift<-.01&&maxShift>.01);
+  const zero=await prepare({...shape,relief:{...h,amplitude:0}});
+  for(const p of [[1,.2,.3],[-1,.1,.2],[0,0,0],[.4,.5,.6]])assert.deepEqual(zero(p),base(p));
+  const invalid=[{...h,octaves:5},{...h,octaves:3},{...h,seeds:[0,1,-1,2]},
+    {...h,seeds:[0,1,.5,2]},{...h,seeds:[0,1,4294967296,2]},{...h,unit:0},
+    {...h,decay:0},{...h,frequency:9},{...h,anchor:[65,0,0]},{...h,amplitude:.125}];
+  for(const relief of invalid)await assert.rejects(()=>prepare({...shape,relief}),/E_ANALYTIC_RELIEF/);
+  console.log("STUDIO_A8C1_SURFACE_ROOT_PASS",JSON.stringify({roots,minShift,maxShift,minSlope,negative:invalid.length,zeroExact:true}));
   // Bind the resource to the actual model seed and stable part, without
   // requiring its own digest in generation.resources.
   const text=await buildCurrentSeatBundle(),env=JSON.parse(text),p=JSON.parse(env.package),app=JSON.parse(env.appearance);

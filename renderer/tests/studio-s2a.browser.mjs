@@ -540,6 +540,28 @@ try{
       assert.ok(roundedResource.outside.value>0);assert.equal(roundedResource.face.value,0);
       assert.equal(roundedResource.center.normal,null);assert.equal(roundedResource.reject,true);
       console.log("STUDIO_A8B2_BROWSER_FIELD_PASS",{regular:true,changedOccupancy:true,canonicalReject:true});
+      const reliefWitness=await gallery.evaluate(async()=>{
+        const {prepareAnalyticReliefResource,deriveReliefSeeds,sha256}=await import("/r05-view.mjs");
+        const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+          "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+        const seeds=await deriveReliefSeeds("0".repeat(64),"upper_plate",4);
+        const x={primitive:{kind:"box",center:[0,0,0],half:[1,1,1]},rounding:{width:.125},
+          mask:{kind:"halfspace",normal:[1,0,0],offset:-.4,width:1},feature_min:2,
+          relief:{anchor:[.125,-.375,.5],unit:1,frequency:3,amplitude:.04,decay:.25,octaves:4,seeds}};
+        const prepare=async v=>{const text=canonical(v);return prepareAnalyticReliefResource({format:"analytic_relief_v1",sha256:await sha256(text)},text);};
+        const full=await prepare(x),base=await prepare({...x,relief:null}),repeat=await prepare(x);
+        let inward=0,outward=0,protectedCount=0;
+        for(let i=0;i<25;i++)for(let j=0;j<25;j++){
+          const y=(i-12)*.06,z=(j-12)*.06,p=[1,y,z],q=[-1,y,z],v=full(p);
+          if(JSON.stringify(v)!==JSON.stringify(repeat(p))||JSON.stringify(full(q))!==JSON.stringify(base(q)))throw Error("A8C1_DETERMINISM");
+          protectedCount++;
+          if(v.value>1e-6)inward++;if(v.value< -1e-6)outward++;
+        }
+        return {seeds,inward,outward,protectedCount};
+      });
+      assert.deepEqual(reliefWitness.seeds,[320735348,2632329458,764881088,3320803997]);
+      assert.equal(reliefWitness.inward,262);assert.equal(reliefWitness.outward,363);assert.equal(reliefWitness.protectedCount,625);
+      console.log("STUDIO_A8C1_BROWSER_FIELD_PASS",JSON.stringify(reliefWitness));
       await gallery.locator("#gallery-archive").check();
       await gallery.locator("#model-gallery details summary").click();
       await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
