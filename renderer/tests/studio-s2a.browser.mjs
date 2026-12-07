@@ -838,6 +838,41 @@ try{
       }finally{await fresh.close()}
       console.log("STUDIO_A6_IMPORT_EXPORT_PASS",JSON.stringify({bytes:imported.length,distinctColors:true,duplicate:true,atomicReject:true,exactExport:true,freshPage:true,sharedViewer:true}));
 
+      // A7a: materialized constructive data is imported through the same viewer.
+      const detail=await gallery.evaluate(async()=>{
+        const {buildSeatResearchBundle,admitAnalyticBundle,expandAnalyticDetail}=await import("/r05-view.mjs");
+        const base=await buildSeatResearchBundle(),p=await admitAnalyticBundle(base);
+        const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+          "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+        const recipe=canonical({format:"fgm-analytic-detail/1",parent:p.digest,template:"stem",namespace:"detail",
+          origin:[-10,0,0],scale:1,depth:2,children:[{offset:[-4,0,4],ratio:.5},{offset:[4,0,4],ratio:.5}],
+          region:{lo:[-18,-3,-3],hi:[-2,3,8]}});
+        const a=await expandAnalyticDetail(base,recipe),b=await expandAnalyticDetail(base,recipe);
+        if(a.text!==b.text||a.digest!==b.digest)throw Error("A7A_NONDETERMINISTIC");
+        return a;
+      });
+      const detailBytes=Buffer.from(detail.text),detailId="import_"+detail.digest;
+      assert.equal(detail.instances.length,7);
+      await changeGpu(()=>upload(detailBytes,"constructive-experiment.json"));
+      assert.equal(await gpuCanvas.getAttribute("data-revision"),detailId);
+      assert.equal(await importStatus.getAttribute("data-state"),"READY");
+      const detailGpu=await gpuCanvas.screenshot();assert.notDeepEqual(detailGpu,seatGpuStart);
+      await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),detailBytes);await summary.click();
+      await changeGpu(()=>gallery.locator("#gallery-10x").click());
+      assert.equal(await gpuCanvas.getAttribute("data-zoom"),"10");
+      await changeGpu(()=>gallery.locator("#gallery-reset").click());
+      assert.deepEqual(await gpuCanvas.screenshot(),detailGpu);
+      await change(()=>chooseBackend("cpu"));
+      assert.equal(await canvas.getAttribute("data-revision"),detailId);
+      const detailCpu=await digestFrame();
+      await change(()=>gallery.locator("#gallery-10x").click());
+      await change(()=>gallery.locator("#gallery-reset").click());
+      assert.equal(await digestFrame(),detailCpu);
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+      assert.equal(await digestFrame(),startFrame);await chooseBackend("auto");
+      console.log("STUDIO_A7A_CONSTRUCTIVE_VIEW_PASS",JSON.stringify({generated:7,parts:11,bytes:detailBytes.length,exactExport:true,deterministic:true,cpuGpu:true,zoomReturn:true}));
+
+
       // A5a: one model-parameter shader, diagnostic readback only.
       const analytic=await gallery.evaluate(async()=>{
         const {buildSeatResearchBundle,compileSeatAnalyticPacket,sampleAnalyticPacket,analyticPacketShader}=await import("/r05-view.mjs");
@@ -890,10 +925,10 @@ try{
       });
       console.log("STUDIO_A5A_PARAMETERIZED_GPU_PASS",JSON.stringify(analytic));
 
-      const analyticRays=await gallery.evaluate(()=>{
+      const analyticRays=await gallery.evaluate(detailText=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -1010,11 +1045,31 @@ try{
         }finally{read.destroy();tex.destroy();uniform.destroy();model.destroy();}
       }
       if(directBad>0)throw Error("A5C_DIRECT_PARITY "+JSON.stringify({directPixels,directBad,directMax}));
-      return {...rayGrid,directPixels,directBad,directMax,adapter:adapter.info?.architecture};
+      // Independent numerical witness over the materialized 11-part model.
+      grid=hitCount=missCount=unresolved=synthetic=maxDepth=maxNormal=maxRGB=0;
+      const constructive=await compileSeatAnalyticPacket(detailText),detailRays=[];
+      const detailFit=analyticPacketFit(constructive);
+      for(const zoom of [1,4,100])for(const yaw of [.37,1.19,2.7,4.2]){
+        const cam=surfaceCamera(detailFit,yaw,.43,zoom,32,24);
+        for(let y=0;y<24;y++)for(let x=0;x<32;x++){const {o,d}=cam(x,y);detailRays.push([o,d]);}
+      }
+      await run(constructive,detailRays,false);
+      const generated=constructive.ids.map((id,i)=>({id,i})).filter(x=>x.id.startsWith("detail_"));
+      if(generated.length!==7)throw Error("A7A_GENERATED_COUNT");
+      const targets=generated.map(({i})=>[[constructive.data[i*48],constructive.data[i*48+1],20],[0,0,-1]]);
+      const targetHits=await run(constructive,targets,true);
+      for(let i=0;i<generated.length;i++){
+        const a=targetHits.subarray(i*12,i*12+12);
+        if(a[0]!==1||a[2]!==generated[i].i||a[3]!==1)throw Error("A7A_GENERATED_PROVENANCE "+generated[i].id);
+      }
+      if(unresolved>grid*.02||hitCount<100||missCount<100)throw Error("A7A_GPU_COVERAGE "+JSON.stringify({grid,hitCount,missCount,unresolved}));
+      const detailGrid={grid,synthetic,hitCount,missCount,unresolved,maxDepth,maxNormal,maxRGB,generated:generated.length};
+      return {...rayGrid,directPixels,directBad,directMax,detailGrid,adapter:adapter.info?.architecture};
     }finally{device.destroy()}
   })();
-});
+},detail.text);
       console.log("STUDIO_A5B2_GPU_RAY_PASS",JSON.stringify(analyticRays));
+      console.log("STUDIO_A7A_GPU_PARITY_PASS",JSON.stringify(analyticRays.detailGrid));
 
 
       // Exercise exactly the same published module with a public synthetic

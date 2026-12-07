@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -598,4 +598,83 @@ test("A6 bounded analytic bundles: independent IDs, exact bytes and resource clo
   const unused=variant((p,a,b)=>{const c=p.model.contributions.find(c=>c.id==="stem");p.model.contributions=[c];a.parts={stem:a.parts.stem}});
   await assert.rejects(()=>admitAnalyticBundle(unused));
   console.log("STUDIO_A6_BUNDLE_PASS",JSON.stringify({originalBytes:original.text.length,oneBytes:one.length,oneParts:1,twoResourcesParts:5,exactBytes:true,independentColor:true,negative:9}));
+});
+
+test("A7a finite constructive detail: exact similarity, lineage, bounded recursion",async()=>{
+  const base=await buildSeatResearchBundle(),before=await admitAnalyticBundle(base);
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const rule={format:"fgm-analytic-detail/1",parent:before.digest,template:"stem",namespace:"detail",
+    origin:[-10,0,0],scale:1,depth:2,children:[{offset:[-4,0,4],ratio:.5},{offset:[4,0,4],ratio:.5}],
+    region:{lo:[-18,-3,-3],hi:[-2,3,8]}};
+  const recipe=canonical(rule),out=await expandAnalyticDetail(base,recipe),again=await expandAnalyticDetail(base,recipe);
+  assert.deepEqual(out,again);assert.equal(out.parent,hash(base));assert.equal(out.recipe,hash(recipe));assert.equal(out.digest,hash(out.text));
+  assert.equal(out.instances.length,7);
+  const expected=[
+    ["detail_r",[-10,0,0],1,0],
+    ["detail_r_0",[-14,0,4],.5,1],
+    ["detail_r_0_0",[-16,0,6],.25,2],
+    ["detail_r_0_1",[-12,0,6],.25,2],
+    ["detail_r_1",[-6,0,4],.5,1],
+    ["detail_r_1_0",[-8,0,6],.25,2],
+    ["detail_r_1_1",[-4,0,6],.25,2]];
+  assert.deepEqual(out.instances,expected.map(([id,center,scale,depth])=>({id,center,scale,depth})));
+  const after=await admitAnalyticBundle(out.text),a=await openSeatResearchBundle(base),b=await openSeatResearchBundle(out.text);
+  assert.equal(after.packet.ids.length,11);assert.equal(after.packet.data.byteLength,2112);
+  assert.equal(serializePackage(b.package).toString("utf8"),JSON.parse(out.text).package);
+  assert.equal(deriveSeed(b.package,"model"),b.package.model.seed);
+  assert.equal(deriveSeed(b.package,"surface"),b.appearance.seed);
+  assert.equal(identifyPackage(b.package).model,after.packet.model);
+  for(const c of a.package.model.contributions){
+    assert.deepEqual(b.package.model.contributions.find(x=>x.id===c.id),c);
+    assert.deepEqual(b.appearance.parts[c.id],a.appearance.parts[c.id]);
+    const old=before.packet.ids.indexOf(c.id)*48,next=after.packet.ids.indexOf(c.id)*48;
+    assert.deepEqual(after.packet.data.slice(next,next+48),before.packet.data.slice(old,old+48));
+  }
+  const old=preparePackage(a.package,a.resolveVolume),next=preparePackage(b.package,b.resolveVolume);
+  let checked=0;
+  for(let x=-20;x<22;x++)for(let y=-4;y<18;y++)for(let z=-3;z<24;z++){
+    const p=[x+.21,y+.17,z+.13],orig=old(p),result=next(p);
+    const generated=expected.find(([,c,s])=>p.every((v,i)=>Math.abs(v-c[i])<[1.25,1.25,1.3125][i]*s));
+    assert.equal(result.value<0,orig.value<0||Boolean(generated));
+    if(generated)assert.equal(result.contributor,generated[0]);
+    else if(orig.value<0)assert.equal(result.contributor,orig.contributor);
+    checked++;
+  }
+  for(const [id,center,s] of expected){
+    const hit=traceAnalyticPacket(after.packet,[center[0],center[1],20],[0,0,-1]);
+    assert.equal(hit.status,"HIT");assert.equal(hit.owner,id);assert.equal(hit.inferred,true);
+    assert.ok(Math.abs(hit.t-(20-center[2]-1.3125*s))<1e-8);
+    assert.deepEqual(hit.rgb,[125,130,138]);
+  }
+  assert.equal(traceAnalyticPacket(after.packet,[-10,2.5,20],[0,0,-1]).status,"MISS");
+  const image=renderAnalyticPacket(after.packet,.7,.43,1,80,60);
+  assert.deepEqual(image.data,renderAnalyticPacket((await admitAnalyticBundle(out.text)).packet,.7,.43,1,80,60).data);
+  // Resource-based and clipped-sphere templates use the same similarity.
+  for(const template of ["upright","lower_plate"]){
+    const q={...rule,template,namespace:"clone",origin:[-8,0,0],scale:.5,depth:0,children:[],
+      region:{lo:[-12,-4,-5],hi:[-4,4,5]}};
+    const out=await expandAnalyticDetail(base,canonical(q)),bundle=await openSeatResearchBundle(out.text),compiled=await admitAnalyticBundle(out.text);
+    const k=compiled.packet.ids.indexOf("clone_r")*48;
+    assert.deepEqual(Array.from(compiled.packet.data.slice(k,k+3)),[-8,0,0]);
+    assert.equal(compiled.packet.data[k+11],0);
+    assert.equal(Object.keys(bundle.package.model.volumes).length,template==="upright"?2:1);
+    if(template==="upright"){
+      const field=preparePackage(bundle.package,bundle.resolveVolume);
+      assert.equal(field([-10.5,0,0]).contributor,"clone_r");assert.equal(field([-8,0,0]).value<0,false);
+      assert.deepEqual(Array.from(compiled.packet.data.slice(k+4,k+7)),[2.875,2.875,4.25]);
+    }else assert.equal(compiled.packet.data[k+7],.5);
+  }
+  const negatives=[
+    {...rule,parent:"0".repeat(64)},{...rule,template:"absent"},{...rule,depth:3},
+    {...rule,region:{lo:[-11,-1,-1],hi:[-9,1,1]}},{...rule,scale:.1},
+    {...rule,children:[{offset:[0,0,0],ratio:1}]},{...rule,format:"future"},{...rule,extra:1},
+    {...rule,parent:out.digest}];
+  for(const bad of negatives)await assert.rejects(()=>expandAnalyticDetail(base,canonical(bad)));
+  const collide={...rule,parent:out.digest,depth:0,children:[]};
+  await assert.rejects(()=>expandAnalyticDetail(out.text,canonical(collide)));
+  await assert.rejects(()=>expandAnalyticDetail(base,recipe+" "));
+  assert.equal(await buildSeatResearchBundle(),base);
+  console.log("STUDIO_A7A_CONSTRUCTIVE_DETAIL_PASS",JSON.stringify({checked,generated:7,parts:11,bytes:out.text.length,negative:11,deterministic:true,inferred:true,resourceSimilarity:true}));
 });

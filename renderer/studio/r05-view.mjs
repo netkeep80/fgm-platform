@@ -1813,3 +1813,95 @@ export function paintAnalyticPacket(ctx,packet,yaw,pitch,zoom,pan){
   ctx.imageSmoothingEnabled=false;ctx.drawImage(raster,0,0,ctx.canvas.width,ctx.canvas.height);
   return f.counts;
 }
+
+// A7a: a bounded, camera-independent construction rule, expanded before import.
+// The input recipe is data, never executable code. Every generated part is
+// explicitly inferred; it does not acquire the observation claims of its template.
+export async function expandAnalyticDetail(baseText,recipeText){
+  const code="E_ANALYTIC_DETAIL",need=v=>seatNeed(v,code),fields=(v,k)=>seatFields(v,k,code);
+  const base=await admitAnalyticBundle(baseText),rule=seatReadCanonical(recipeText,code);
+  fields(rule,["format","parent","template","namespace","origin","scale","depth","children","region"]);
+  need(rule.format==="fgm-analytic-detail/1"&&rule.parent===base.digest&&identifier(rule.template)&&
+    typeof rule.namespace==="string"&&/^[a-z][a-z0-9_]{0,11}$/.test(rule.namespace));
+  const coord=v=>Number.isFinite(v)&&Math.abs(v)<=64,vec=v=>seatVector(v,coord);
+  need(vec(rule.origin)&&Number.isFinite(rule.scale)&&rule.scale>0&&rule.scale<=4&&
+    Number.isInteger(rule.depth)&&rule.depth>=0&&rule.depth<=3&&Array.isArray(rule.children)&&
+    rule.children.length<=4&&(rule.depth===0?rule.children.length===0:rule.children.length>=1));
+  fields(rule.region,["lo","hi"]);
+  need(vec(rule.region.lo)&&vec(rule.region.hi)&&rule.region.lo.every((x,i)=>x<rule.region.hi[i]));
+  for(const child of rule.children){
+    fields(child,["offset","ratio"]);
+    need(vec(child.offset)&&Number.isFinite(child.ratio)&&child.ratio>0&&child.ratio<1);
+  }
+  const b=JSON.parse(baseText),pkg=JSON.parse(b.package),appearance=JSON.parse(b.appearance);
+  const template=pkg.model.contributions.find(c=>c.id===rule.template);
+  need(template);
+  let count=0,n=1;
+  for(let k=0;k<=rule.depth;k++){count+=n;n*=rule.children.length;}
+  need(pkg.model.contributions.length+count<=16);
+  const used=new Set(pkg.model.contributions.map(c=>c.id)),instances=[];
+  const clone=v=>JSON.parse(JSON.stringify(v));
+  function visit(path,center,scale,depth){
+    const id=rule.namespace+"_"+path;
+    need(identifier(id)&&!used.has(id)&&vec(center)&&Number.isFinite(scale)&&scale>0);
+    used.add(id);
+    instances.push({id,center,scale,depth});
+    if(depth===rule.depth)return;
+    for(let i=0;i<rule.children.length;i++){
+      const child=rule.children[i];
+      visit(path+"_"+i,center.map((x,j)=>x+scale*child.offset[j]),scale*child.ratio,depth+1);
+    }
+  }
+  visit("r",rule.origin.slice(),rule.scale,0);
+  need(instances.length===count);
+  for(const instance of instances){
+    const {id,center,scale}=instance,c=clone(template);
+    c.id=id;
+    const program=c.field.program,nodes=new Map(program.nodes.map(n=>[n.id,n]));
+    const root=nodes.get(program.root);
+    let half;
+    if(root.op==="volume"){
+      // A new local resource, with content-addressed deduplication of bytes.
+      const desc=pkg.model.volumes[root.source],resource=JSON.parse(b.resources[desc.sha256]);
+      half=resource.half.map(v=>v*scale);
+      resource.center=center.slice();resource.half=half;
+      const text=seatCanonical(resource),digest=await sha256(text),name=id+"_v";
+      need(identifier(name)&&!Object.hasOwn(pkg.model.volumes,name));
+      pkg.model.volumes[name]={format:desc.format,sha256:digest};
+      b.resources[digest]=text;root.source=name;
+    }else{
+      // The exact source graph has already passed the bounded analytic compiler.
+      // Similarity of the primitive, not a reconstruction from the f32 packet.
+      nodes.get(root.offset).value=center.slice();
+      const shape=nodes.get(root.field);
+      if(shape.op==="box"){
+        const size=nodes.get(shape.halfSize);
+        half=size.value.map(v=>v*scale);size.value=half;
+      }else{
+        const sphere=nodes.get(shape.left),slab=nodes.get(shape.right);
+        const radius=nodes.get(sphere.radius),size=nodes.get(slab.halfSize);
+        radius.value*=scale;size.value=size.value.map(v=>v*scale);
+        half=[radius.value,radius.value,radius.value];
+      }
+    }
+    need(seatVector(half,v=>Number.isFinite(v)&&v>=.25&&v<=64));
+    // The full sphere AABB is conservative for its clipped body.
+    need(center.every((v,i)=>v-half[i]>=rule.region.lo[i]&&v+half[i]<=rule.region.hi[i]));
+    pkg.model.contributions.push(c);
+    appearance.parts[id]={center:center.slice(),scale:half.slice(),coefficients:null};
+  }
+  pkg.model.contributions.sort((a,b)=>a.id<b.id?-1:1);
+  const recipe=await sha256(recipeText);
+  pkg.generation={algorithm:"analytic_detail",version:"1.0.0",
+    parameters:{root_origin:rule.origin,root_scale:rule.scale,depth:rule.depth,generated_count:count},
+    resources:{parent:base.digest,recipe}};
+  pkg.model.seed=await sha256(seatCanonical(["fgm:seed:1",{generation:pkg.generation,purpose:"model"}]));
+  appearance.format="fgm-analytic-appearance/1";
+  appearance.model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
+  appearance.seed=await sha256(seatCanonical(["fgm:seed:1",{generation:pkg.generation,purpose:"surface"}]));
+  b.format="fgm-analytic-bundle/1";b.package=seatCanonical(pkg);b.appearance=seatCanonical(appearance);
+  b.appearance_sha256=await sha256(b.appearance);
+  // Admission is atomic; the independent output is the only published result.
+  const text=seatCanonical(b),admitted=await admitAnalyticBundle(text);
+  return {text,digest:admitted.digest,parent:base.digest,recipe,instances};
+}
