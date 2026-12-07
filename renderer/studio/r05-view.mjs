@@ -1089,7 +1089,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
               if(closed||lost)throw Error("E_MARS_GPU_LOST");
               reportStage("relief-cpu-recovery");const retryStart=performance.now();
               recovery=recover(pixels,rowBytes,width,height,params);recoveryMs=performance.now()-retryStart;
-              if(recovery.resolved+recovery.sampled>0)device.queue.writeTexture({texture},pixels,{bytesPerRow:rowBytes,rowsPerImage:height},{width,height});
+              if(recovery.resolved+recovery.sampled+recovery.edgeSampled>0)device.queue.writeTexture({texture},pixels,{bytesPerRow:rowBytes,rowsPerImage:height},{width,height});
               encoder=device.createCommandEncoder();
             }
             reportStage("canvas-texture");
@@ -2663,17 +2663,18 @@ export const reliefMotifFrameShader=reliefMotifRayShader+reliefFrameEntry;
 export function reliefRecoveryShader(code){
   const from="vec4f(color/255.0,1.0)",display="return textureLoad(displayImage,vec2i(p.xy),0);";
   seatNeed(code.split(from).length===2&&code.split(display).length===2,"E_ANALYTIC_RECOVERY_SHADER");
-  return code.replace(from,"vec4f(color/255.0,select(1.0,0.0,v.summary.x==2.0))")
+  return code.replace(from,"vec4f(color/255.0,select(select(64.0/255.0,1.0,v.summary.x==1.0),0.0,v.summary.x==2.0))")
     .replace(display,"return vec4f(textureLoad(displayImage,vec2i(p.xy),0).rgb,1.0);");
 }
-export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,limit=8192,subpixelLimit=2048){
+export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,limit=8192,subpixelLimit=2048,edgeLimit=0){
   seatNeed(pixels instanceof Uint8Array&&Number.isInteger(width)&&width>0&&width<=840&&
     Number.isInteger(height)&&height>0&&height<=630&&Number.isInteger(rowBytes)&&rowBytes>=width*4&&
     pixels.length===rowBytes*height&&params instanceof Float32Array&&params.length===16&&
     params.every(Number.isFinite)&&Number.isInteger(limit)&&limit>=0&&limit<=8192&&
-    Number.isInteger(subpixelLimit)&&subpixelLimit>=0&&subpixelLimit<=2048,"E_ANALYTIC_RECOVERY");
+    Number.isInteger(subpixelLimit)&&subpixelLimit>=0&&subpixelLimit<=2048&&
+    Number.isInteger(edgeLimit)&&edgeLimit>=0&&edgeLimit<=1024,"E_ANALYTIC_RECOVERY");
   const f=Math.fround,d=Array.from(params.subarray(12,15)),clamp=new Uint8ClampedArray(3);
-  const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,subpixelRetried:0,subpixelRays:0,sampled:0,mixed:0,remaining:0};
+  const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,subpixelRetried:0,subpixelRays:0,sampled:0,mixed:0,remaining:0,edgeRetried:0,edgeRays:0,edgeSampled:0,edgeMixed:0};
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     const i=y*rowBytes+x*4;
     if(pixels[i+3]!==0)continue;
@@ -2684,35 +2685,54 @@ export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,l
     const v=traceReliefAnalyticPacket(packet,o,d);
     if(v.status==="UNRESOLVED")continue;
     clamp.set(v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40]);
-    pixels.set(clamp,i);pixels[i+3]=255;counts.resolved++;counts[v.status==="HIT"?"hit":"miss"]++;
+    pixels.set(clamp,i);pixels[i+3]=v.status==="HIT"?255:64;counts.resolved++;counts[v.status==="HIT"?"hit":"miss"]++;
   }
   // A second pass integrates the pixel footprint. It does NOT certify the
   // central ray. All four subrays must resolve; mixed coverage is averaged
   // in linear light rather than voting for a surface or painting a neighbor.
   // Alpha 128 marks a sampled display estimate; alpha 255 is a resolved
-  // center; alpha 0 is still unknown. The final canvas remains opaque.
+  // HIT center; alpha 64 is a resolved MISS; alpha 0 is still unknown.
+  // The final canvas remains opaque.
   const toLinear=v=>{const c=v/255;return c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4)};
   const toRgb=v=>255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);
-  let visited=0;
-  outer:for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-    const i=y*rowBytes+x*4;
-    if(pixels[i+3]!==0)continue;
-    // Center retries were processed in raster order; do not skip that stage
-    // for a pixel beyond the allowed center budget.
-    if(visited++>=counts.retried-counts.resolved||counts.subpixelRetried>=subpixelLimit)break outer;
-    counts.subpixelRetried++;
+  function sampleFootprint(x,y){
     const sum=[0,0,0];let hits=0,allResolved=true;
     for(const dy of [-.25,.25])for(const dx of [-.25,.25]){
       const o=[0,1,2].map(j=>params[j]+(x+dx)*params[4+j]+(y+dy)*params[8+j]);
-      const v=traceReliefAnalyticPacket(packet,o,d);counts.subpixelRays++;
+      const v=traceReliefAnalyticPacket(packet,o,d);
       if(v.status==="UNRESOLVED"){allResolved=false;continue;}
       const rgb=v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40];
       if(v.status==="HIT")hits++;
       for(let j=0;j<3;j++)sum[j]+=toLinear(rgb[j]);
     }
-    if(!allResolved)continue;
-    clamp.set(sum.map(v=>toRgb(v/4)));pixels.set(clamp,i);pixels[i+3]=128;
-    counts.sampled++;if(hits>0&&hits<4)counts.mixed++;
+    return allResolved?{rgb:sum.map(v=>toRgb(v/4)),mixed:hits>0&&hits<4}:null;
+  }
+  let visited=0;
+  outer:for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const i=y*rowBytes+x*4;
+    if(pixels[i+3]!==0)continue;
+    if(visited++>=counts.retried-counts.resolved||counts.subpixelRetried>=subpixelLimit)break outer;
+    counts.subpixelRetried++;counts.subpixelRays+=4;
+    const sampled=sampleFootprint(x,y);if(!sampled)continue;
+    clamp.set(sampled.rgb);pixels.set(clamp,i);pixels[i+3]=128;
+    counts.sampled++;if(sampled.mixed)counts.mixed++;
+  }
+  // Snapshot resolved statuses before edge sampling, so the chosen pixels
+  // are independent of changes made by earlier edge samples. No RGB heuristic.
+  if(edgeLimit){
+    const status=new Uint8Array(width*height);
+    for(let y=0;y<height;y++)for(let x=0;x<width;x++)status[y*width+x]=pixels[y*rowBytes+x*4+3];
+    edge:for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      if(counts.edgeRetried>=edgeLimit)break edge;
+      const a=status[y*width+x];if(a!==64&&a!==255)continue;
+      const other=a===64?255:64;
+      if(!(x>0&&status[y*width+x-1]===other||x+1<width&&status[y*width+x+1]===other||
+        y>0&&status[(y-1)*width+x]===other||y+1<height&&status[(y+1)*width+x]===other))continue;
+      counts.edgeRetried++;counts.edgeRays+=4;
+      const sampled=sampleFootprint(x,y);if(!sampled)continue;
+      const i=y*rowBytes+x*4;clamp.set(sampled.rgb);pixels.set(clamp,i);pixels[i+3]=128;
+      counts.edgeSampled++;if(sampled.mixed)counts.edgeMixed++;
+    }
   }
   counts.remaining=counts.initial-counts.resolved-counts.sampled;
   return counts;
@@ -2760,7 +2780,7 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=nul
   const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
-  return createGalleryGpu(canvas,hasRelief?reliefRecoveryShader(shader):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params)=>recoverReliefPixels(cameraPacket,pixels,rowBytes,width,height,params):null);
+  return createGalleryGpu(canvas,hasRelief?reliefRecoveryShader(shader):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params)=>recoverReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,8192,2048,1024):null);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.
