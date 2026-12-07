@@ -114,9 +114,9 @@ function checkWorkflowGate(workflow) {
     const found=releaseSteps.items.filter(s=>isMap(s)&&eq(node(s,"name"),name));
     must(found.length===1);return found[0];
   };
-  for(const [upload,deploy,path,prefix] of [
-    ["Upload exactly the admitted site","Deploy admitted Platform site","renderer/build/selected/site","github-pages"],
-    ["Upload authenticated fallback after failed publication","Restore the prior verified Platform site","renderer/build/previous/site","github-pages-fallback"]
+  for(const [upload,deploy,path,prefix,wait,id,fallback] of [
+    ["Upload exactly the admitted site","Deploy admitted Platform site","renderer/build/selected/site","github-pages","Wait for exact admitted Pages artifact","pages_upload",false],
+    ["Upload authenticated fallback after failed publication","Restore the prior verified Platform site","renderer/build/previous/site","github-pages-fallback","Wait for exact fallback Pages artifact","fallback_upload",true]
   ]){
     const u=namedReleaseStep(upload),d=namedReleaseStep(deploy);
     const artifact=prefix+"-$"+"{{ github.run_attempt }}";
@@ -124,6 +124,17 @@ function checkWorkflowGate(workflow) {
     must(eq(node(d,"uses"),"actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e"));
     const uw=map(node(u,"with"),["path","name"]),dw=map(node(d,"with"),["artifact_name"]);
     must(eq(node(uw,"path"),path)&&eq(node(uw,"name"),artifact)&&eq(node(dw,"artifact_name"),artifact));
+    const v=namedReleaseStep(wait);
+    map(v,["name","working-directory","env","run",...(fallback?["id","if"]:[])]);
+    must(eq(node(u,"id"),id)&&eq(node(v,"working-directory"),"renderer"));
+    must(eq(node(map(node(v,"env"),["PAGES_ARTIFACT_ID"]),"PAGES_ARTIFACT_ID"),"$"+"{{ steps."+id+".outputs.artifact_id }}"));
+    must(eq(node(v,"run"),'python -m scripts.studio_release wait-pages --artifact-id "$PAGES_ARTIFACT_ID" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --revision "$GITHUB_SHA"'+(fallback?" --fallback":"")+"\n"));
+    must(releaseSteps.items.indexOf(u)<releaseSteps.items.indexOf(v)&&releaseSteps.items.indexOf(v)<releaseSteps.items.indexOf(d));
+    must(!u.has("continue-on-error")&&!d.has("continue-on-error"));
+    if(fallback){
+      must(eq(node(v,"id"),"fallback_visible")&&eq(node(v,"if"),"failure() && steps.fallback_upload.outcome == 'success'"));
+      must(eq(node(d,"if"),"failure() && steps.fallback_visible.outcome == 'success'"));
+    }else must(!u.has("if")&&!d.has("if"));
   }
   const job=map(node(jobs,"repo-guard"),["name","runs-on","steps","if"]);
   must(eq(node(job,"name"),"RepoGuard exact BASE/HEAD")&&eq(node(job,"runs-on"),"ubuntu-24.04"));

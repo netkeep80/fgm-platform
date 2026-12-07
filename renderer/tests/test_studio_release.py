@@ -21,6 +21,7 @@ from scripts.studio_release import (
     ARCHIVE, BUNDLE, INDEX, REPOSITORY, REPOSITORY_ID, REQUIRED_JOBS, WORKFLOW,
     api, archive_bytes, check_ci_origin, check_current_main, check_release, check_tag,
     prepare_ci, previous, read_archive, release_snapshot, restore, retain, seal, unpack, verify_attestation,
+    wait_pages_artifact,
 )
 
 
@@ -545,6 +546,77 @@ class ReleaseTests(unittest.TestCase):
                     api(path)
         with self.assertRaisesRegex(ValueError, "RELEASE_TAG"):
             check_tag(self.revision, lambda p: None)
+
+
+class PagesVisibilityTests(unittest.TestCase):
+    revision = "a" * 40
+    run_id = 123
+    artifact_id = 456
+    attempt = 2
+
+    def artifact(self, **changes):
+        return {"id": self.artifact_id, "name": "github-pages-2", "expired": False,
+                "size_in_bytes": 100, **changes}
+
+    def provider(self, listings, *, drift=False):
+        calls = []
+        def query(path):
+            calls.append(path)
+            if path == "":
+                return {"id": REPOSITORY_ID, "full_name": REPOSITORY}
+            if path == "branches/main":
+                return {"commit": {"sha": "b" * 40 if drift and calls.count(path) > 1 else self.revision}}
+            if path == "actions/runs/123":
+                return {"id": 123, "run_attempt": 2, "head_sha": self.revision,
+                        "head_branch": "main", "path": WORKFLOW}
+            if path == "actions/runs/123/artifacts?per_page=100":
+                value = listings.pop(0) if len(listings) > 1 else listings[0]
+                if isinstance(value, Exception):
+                    raise value
+                if isinstance(value, dict):
+                    return copy.deepcopy(value)
+                return {"total_count": len(value), "artifacts": copy.deepcopy(value)}
+            self.fail(path)
+        return query, calls
+
+    def wait(self, query, delays, **kwargs):
+        return wait_pages_artifact(self.artifact_id, self.run_id, self.attempt,
+                                   self.revision, query=query, sleep=delays.append, **kwargs)
+
+    def test_eventual_visibility_and_second_observation(self):
+        a = self.artifact()
+        query, calls = self.provider([[], [a], [], [a], [a]])
+        delays = []
+        self.assertEqual(self.wait(query, delays), {"artifact_id": 456, "name": "github-pages-2", "polls": 5})
+        self.assertEqual(delays, [3] * 4)
+        self.assertEqual(calls.count("branches/main"), 2)
+
+    def test_fallback_is_distinct_and_exact(self):
+        query, _ = self.provider([[self.artifact(id=111), self.artifact(name="github-pages-fallback-2")]])
+        self.assertEqual(self.wait(query, [], fallback=True)["name"], "github-pages-fallback-2")
+
+    def test_absence_has_bounded_timeout(self):
+        query, _ = self.provider([[self.artifact(name="github-pages-1", id=111)]])
+        delays = []
+        with self.assertRaisesRegex(ValueError, "PAGES_NOT_VISIBLE"):
+            self.wait(query, delays)
+        self.assertEqual(delays, [3] * 19)
+
+    def test_bad_identity_and_incomplete_list_fail_immediately(self):
+        a = self.artifact()
+        for value in ([self.artifact(id=111)], [self.artifact(name="wrong")],
+                      [a, a], [self.artifact(expired=True)], [self.artifact(size_in_bytes=0)],
+                      {"total_count": 2, "artifacts": [a]}, ValueError("E_STUDIO_RELEASE_GITHUB_COMMAND")):
+            query, _ = self.provider([value])
+            delays = []
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "PAGES_|GITHUB_COMMAND"):
+                self.wait(query, delays)
+            self.assertEqual(delays, [])
+
+    def test_stale_main_after_visibility_is_rejected(self):
+        query, _ = self.provider([[self.artifact()]], drift=True)
+        with self.assertRaisesRegex(ValueError, "STALE_MAIN"):
+            self.wait(query, [])
 
 
 if os.environ.get("STUDIO_REAL_GH_VERIFY") == "1":
