@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -677,4 +677,66 @@ test("A7a finite constructive detail: exact similarity, lineage, bounded recursi
   await assert.rejects(()=>expandAnalyticDetail(base,recipe+" "));
   assert.equal(await buildSeatResearchBundle(),base);
   console.log("STUDIO_A7A_CONSTRUCTIVE_DETAIL_PASS",JSON.stringify({checked,generated:7,parts:11,bytes:out.text.length,negative:11,deterministic:true,inferred:true,resourceSimilarity:true}));
+});
+
+test("A7b.1 local motif profile: exact geometry, bounded basis, independent point oracle",async()=>{
+  const text=await buildSeatResearchBundle(),old=await admitAnalyticBundle(text);
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  function variant(change=()=>{}){
+    const b=JSON.parse(text),a=JSON.parse(b.appearance);
+    b.format="fgm-analytic-bundle/1";a.format="fgm-analytic-appearance/2";a.algorithm="local_motif_rgb";a.version=2;
+    for(const p of Object.values(a.parts))p.motifs=[];
+    const p=a.parts.upper_plate;p.coefficients=[[30,40,50],...Array.from({length:6},()=>[0,0,0])];
+    p.motifs=[
+      {rgb:[80,20,10],factors:[{kind:"radial",center:.7,width:.12,power:2},{kind:"normal_z"}]},
+      {rgb:[10,90,20],factors:[{kind:"periodic",phase:.25,count:8,sharpness:5},{kind:"height",center:.2,width:.15,power:4}]},
+      {rgb:[20,10,70],factors:[{kind:"angle",center:.5,width:.2,power:2},{kind:"radial",center:.8,width:.3,power:4}]}
+    ];
+    change(a);b.appearance=canonical(a);b.appearance_sha256=hash(b.appearance);return canonical(b);
+  }
+  const input=variant(),admitted=await admitAnalyticBundle(input),p=admitted.packet,opened=await openSeatResearchBundle(input);
+  assert.equal(p.model,old.packet.model);assert.notEqual(p.appearance,old.packet.appearance);
+  assert.equal(p.stride,112);assert.equal(p.data.byteLength,1792);
+  assert.deepEqual(analyticPacketFit(p),analyticPacketFit(old.packet));
+  for(let i=0;i<p.ids.length;i++)assert.deepEqual(p.data.slice(i*112,i*112+12),old.packet.data.slice(i*48,i*48+12));
+  const index=p.ids.indexOf("upper_plate"),part=opened.appearance.parts.upper_plate;
+  const G=(x,c,w,power)=>Math.exp(-.5*((x-c)/w)**power),oracle=(q,n)=>{
+    const rho=Math.hypot(q[0],q[1]),gate=Math.min(1,rho/.01);
+    const a=G(rho,.7,.12,2)*Math.max(n[2],0);
+    const b=gate*Math.exp(5*(Math.cos(8*(Math.atan2(q[1],q[0])-.25))-1))*G(q[2],.2,.15,4);
+    const c=gate*G(Math.atan2(Math.abs(q[1]),-q[0]),.5,.2,2)*G(rho,.8,.3,4);
+    return [30+80*a+10*b+20*c,40+20*a+90*b+10*c,50+10*a+20*b+70*c];
+  };
+  let max=0,checked=0;
+  for(let r=0;r<=10;r++)for(let angle=0;angle<32;angle++)for(const z of [-.2,.2,.4]){
+    const q=[r/10*Math.cos(angle*Math.PI/16),r/10*Math.sin(angle*Math.PI/16),z],
+      point=q.map((v,i)=>part.center[i]+v*part.scale[i]),n=[0,0,angle%2?1:-1],want=oracle(q,n);
+    const exact=opened.color("upper_plate",point,n).rgb,actual=sampleAnalyticPacket(p.data,index,point,n,p.stride);
+    assert.equal(actual[0],sampleAnalyticPacket(old.packet.data,index,point,n)[0]);
+    for(let c=0;c<3;c++){assert.ok(Math.abs(exact[c]-want[c])<1e-8);const error=Math.abs(actual[c+1]-want[c]);max=Math.max(max,error);assert.ok(error<.001);}
+    checked++;
+  }
+  const oldFrame=renderAnalyticPacket(old.packet,.71,.43,1,64,48),frame=renderAnalyticPacket(p,.71,.43,1,64,48);
+  assert.deepEqual(frame.counts,oldFrame.counts);assert.notDeepEqual(frame.data,oldFrame.data);
+  const rule=canonical({format:"fgm-analytic-detail/1",parent:admitted.digest,template:"stem",namespace:"extra",
+    origin:[-10,0,0],scale:1,depth:0,children:[],region:{lo:[-12,-2,-2],hi:[-8,2,2]}});
+  const expanded=await expandAnalyticDetail(input,rule),e=await openSeatResearchBundle(expanded.text);
+  assert.equal(e.appearance.version,2);assert.deepEqual(e.appearance.parts.upper_plate,part);
+  assert.deepEqual(e.appearance.parts.extra_r.motifs,[]);assert.equal(e.appearance.parts.extra_r.coefficients,null);
+  for(const change of [
+    a=>a.parts.upper_plate.motifs[0].factors[0].width=0,
+    a=>a.parts.upper_plate.motifs[0].factors[0].power=3,
+    a=>a.parts.upper_plate.motifs[1].factors[0].count=17,
+    a=>a.parts.upper_plate.motifs[1].factors[0].sharpness=100,
+    a=>a.parts.upper_plate.motifs[2].factors[0].center=-1,
+    a=>a.parts.upper_plate.motifs[0].factors[0].kind="unknown",
+    a=>a.parts.stem.motifs=[a.parts.upper_plate.motifs[0]],
+    a=>a.parts.upper_plate.motifs=Array.from({length:5},()=>a.parts.upper_plate.motifs[0]),
+    a=>a.parts.upper_plate.motifs[0].factors=[],
+    a=>a.parts.upper_plate.motifs[0].factors[0].extra=1
+  ])await assert.rejects(()=>admitAnalyticBundle(variant(change)));
+  assert.equal(analyticMotifPartFloats,112);
+  console.log("STUDIO_A7B1_MOTIF_PASS",JSON.stringify({checked,max,bytes:p.data.byteLength,geometryInvariant:true,negative:10,expansion:true}));
 });
