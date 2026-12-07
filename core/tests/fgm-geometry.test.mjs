@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { prepareFgm0 } from "./fgm-0-witness.mjs";
 import { prepareMatter, prepareSmoothUnion } from "./fgm-geometry-witness.mjs";
+import "./fgm-relief-research.test.mjs";
 
 function box(nodes, name, size) {
   nodes.push(
