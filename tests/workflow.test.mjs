@@ -191,3 +191,14 @@ for(const [label,step,key,value] of [
   writeFileSync(path,stringify(w));
   assert.throws(()=>checkWorkflow(tmp),/E_FGMP_GUARD_PIN/);
 }));
+
+for(const [label,mutate] of [
+  ["missing wait",w=>w.jobs.release.steps.splice(w.jobs.release.steps.findIndex(s=>s.name==="Wait for exact admitted Pages artifact"),1)],
+  ["conditional bypass",w=>{w.jobs.release.steps.find(s=>s.name==="Wait for exact admitted Pages artifact").if=false;}],
+  ["wrong artifact id",w=>{w.jobs.release.steps.find(s=>s.name==="Wait for exact admitted Pages artifact").env.PAGES_ARTIFACT_ID="123";}],
+  ["fallback without verified visibility",w=>{w.jobs.release.steps.find(s=>s.name==="Restore the prior verified Platform site").if="failure()";}],
+])test("negative Pages visibility gate: "+label,()=>temporary(tmp=>{
+  const path=join(tmp,".github/workflows/platform.yml"),w=parse(readFileSync(path,"utf8"));
+  mutate(w);writeFileSync(path,stringify(w));
+  assert.throws(()=>checkWorkflow(tmp),/E_FGMP_GUARD_PIN/);
+}));
