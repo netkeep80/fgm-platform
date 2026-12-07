@@ -741,3 +741,73 @@ test("A7b.1 local motif profile: exact geometry, bounded basis, independent poin
   assert.equal(analyticMotifPartFloats,112);
   console.log("STUDIO_A7B1_MOTIF_PASS",JSON.stringify({checked,max,bytes:p.data.byteLength,geometryInvariant:true,negative:11,expansion:true}));
 });
+
+test("A7b.2a fractal local color: independent integer oracle and continuous dyadic field",async()=>{
+  const text=await buildSeatResearchBundle(),old=await admitAnalyticBundle(text);
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  function variant(patch={}){
+    const b=JSON.parse(text),a=JSON.parse(b.appearance);
+    b.format="fgm-analytic-bundle/1";a.format="fgm-analytic-appearance/2";a.algorithm="local_motif_rgb";a.version=2;
+    for(const p of Object.values(a.parts))p.motifs=[];
+    const p=a.parts.upper_plate;p.coefficients=Array.from({length:7},()=>[0,0,0]);
+    p.motifs=[{rgb:[255,200,100],factors:[{kind:"fractal_value",seed:49157,frequency:8,octaves:4,...patch}]}];
+    b.appearance=canonical(a);b.appearance_sha256=hash(b.appearance);return canonical(b);
+  }
+  const input=variant(),admitted=await admitAnalyticBundle(input),p=admitted.packet,opened=await openSeatResearchBundle(input);
+  assert.equal(p.model,old.packet.model);assert.notEqual(p.appearance,old.packet.appearance);
+  assert.equal(p.stride,112);assert.equal(p.data.byteLength,1792);
+  assert.deepEqual(analyticPacketFit(p),analyticPacketFit(old.packet));
+  const mask=(1n<<32n)-1n,wrap=x=>x&mask;
+  // Independent BigInt modulo arithmetic and tensor interpolation.
+  const hashCorner=(x,y,z,seed)=>{
+    let h=wrap(BigInt(seed)^wrap(BigInt(x)*0x9e3779b9n)^wrap(BigInt(y)*0x85ebca6bn)^wrap(BigInt(z)*0xc2b2ae35n));
+    h=wrap((h^(h>>16n))*0x7feb352dn);h=wrap((h^(h>>15n))*0x846ca68bn);
+    return Number((h^(h>>16n))>>8n)/16777215;
+  };
+  const lerp=(a,b,t)=>a+(b-a)*t;
+  function reference(q,seed,frequency,octaves){
+    let out=0,total=0;
+    for(let i=0;i<octaves;i++){
+      const p=q.map(x=>x*frequency*2**i),cell=p.map(Math.floor),f=p.map((x,j)=>x-cell[j]),u=f.map(x=>3*x*x-2*x*x*x);
+      const H=(x,y,z)=>hashCorner(cell[0]+x,cell[1]+y,cell[2]+z,seed+1013*i);
+      const a=lerp(lerp(H(0,0,0),H(1,0,0),u[0]),lerp(H(0,1,0),H(1,1,0),u[0]),u[1]);
+      const b=lerp(lerp(H(0,0,1),H(1,0,1),u[0]),lerp(H(0,1,1),H(1,1,1),u[0]),u[1]);
+      out+=lerp(a,b,u[2])*2**(-i);total+=2**(-i);
+    }
+    return out/total;
+  }
+  const index=p.ids.indexOf("upper_plate"),part=opened.appearance.parts.upper_plate,normal=[0,0,1];
+  const point=q=>q.map((v,i)=>part.center[i]+v*part.scale[i]);
+  let checked=0,max=0,minValue=1,maxValue=0;
+  for(let x=-7;x<=7;x++)for(let y=-7;y<=7;y++)for(let z=-2;z<=2;z++){
+    const q=[(x+.173)/7,(y+.381)/7,(z+.27)/3],value=reference(q,49157,8,4);
+    minValue=Math.min(minValue,value);maxValue=Math.max(maxValue,value);
+    const exact=opened.color("upper_plate",point(q),normal).rgb,actual=sampleAnalyticPacket(p.data,index,point(q),normal,p.stride);
+    assert.equal(actual[0],sampleAnalyticPacket(old.packet.data,index,point(q),normal)[0]);
+    for(let c=0;c<3;c++){
+      const want=[255,200,100][c]*value;
+      assert.ok(Math.abs(exact[c]-want)<1e-8);
+      const error=Math.abs(actual[c+1]-want);max=Math.max(max,error);assert.ok(error<.001);
+    }
+    checked++;
+  }
+  assert.ok(maxValue-minValue>.4);
+  // All octaves have an integer grid plane at x=k/8; continuity both sides.
+  const color=q=>opened.color("upper_plate",point(q),normal).rgb[0];
+  for(let k=-8;k<=8;k++){
+    const x=k/8,v=color([x,.137,-.21]);
+    assert.ok(Math.abs(color([x-1e-7,.137,-.21])-v)<.001);
+    assert.ok(Math.abs(color([x+1e-7,.137,-.21])-v)<.001);
+  }
+  const other=await admitAnalyticBundle(variant({seed:49158})),coarse=await admitAnalyticBundle(variant({octaves:1}));
+  assert.equal(other.packet.model,p.model);assert.notEqual(other.digest,admitted.digest);
+  const render=q=>renderAnalyticPacket(q,.71,.43,4,64,48);
+  const frame=render(p),again=render(p),changed=render(other.packet),lower=render(coarse.packet);
+  assert.deepEqual(frame.data,again.data);assert.deepEqual(frame.counts,changed.counts);assert.deepEqual(frame.counts,lower.counts);
+  assert.notDeepEqual(frame.data,changed.data);assert.notDeepEqual(frame.data,lower.data);
+  for(const patch of [{seed:-1},{seed:65536},{seed:.5},{frequency:.99},{frequency:33},{octaves:0},{octaves:5},{octaves:2.5},{extra:1}])
+    await assert.rejects(()=>admitAnalyticBundle(variant(patch)));
+  console.log("STUDIO_A7B2A_FRACTAL_PASS",JSON.stringify({checked,max,minValue,maxValue,negative:9,continuous:true,seedStable:true,geometryInvariant:true}));
+});
