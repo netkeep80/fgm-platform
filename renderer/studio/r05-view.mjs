@@ -996,7 +996,7 @@ export function analyticRasterSize(cssWidth,dpr=1,software=false){
   const width=Math.max(280,Math.min(software?420:840,4*Math.ceil(cssWidth*Math.min(dpr,2)/4)));
   return {width,height:width*3/4};
 }
-async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null,viewport=null){
+async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null,viewport=null,recover=null){
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
   if(viewport&&reliefData){
@@ -1007,12 +1007,12 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
   const {width,height}=canvas;
   cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
   const device=await adapter.requestDevice();
-  let context,texture,uniform,modelBuffer,roundingBuffer,reliefBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
+  let context,texture,uniform,modelBuffer,roundingBuffer,reliefBuffer,readback,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
   device.addEventListener("uncapturederror",event=>{uncaptured=event.error?.message??"unknown GPU error"});
   function gpuError(error){return (error?.message??String(error))+(lossDetail?" · "+lossDetail:"")+(uncaptured?" · "+uncaptured:"")}
   function dispose(){
     if(closed)return;closed=true;
-    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{modelBuffer?.destroy()}finally{try{roundingBuffer?.destroy()}finally{try{reliefBuffer?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}}}}
+    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{modelBuffer?.destroy()}finally{try{roundingBuffer?.destroy()}finally{try{reliefBuffer?.destroy()}finally{try{readback?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}}}}}
   }
   void device.lost.then(info=>{
     if(closed)return;
@@ -1037,9 +1037,11 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
       vertex:{module,entryPoint:"displayVertex"},fragment:{module,entryPoint:"displayFragment",targets:[{format}]},primitive:{topology:"triangle-list"}});
     if(closed||lost)throw Error("E_MARS_GPU_LOST");
     stage="resources";
+    const rowBytes=Math.ceil(width*4/256)*256;
     const resources=await marsGpuChecked(device,()=>{
       uniform=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
-      texture=device.createTexture({size:[width,height],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING});
+      texture=device.createTexture({size:[width,height],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING|(recover?(GPUTextureUsage.COPY_SRC|GPUTextureUsage.COPY_DST):0)});
+      if(recover)readback=device.createBuffer({size:rowBytes*height,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
       context.configure({device,format,alphaMode:"opaque"});configured=true;
       const view=texture.createView();
       let modelInput=null;
@@ -1068,14 +1070,26 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
       dispose,async render(camera){
         if(closed||lost)throw Error(gpuError("E_MARS_GPU_LOST"));
         if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
-        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;
+        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null;
         try{
           stage="encode";
           await marsGpuChecked(device,async()=>{
             device.queue.writeBuffer(uniform,0,params);
-            const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
+            let encoder=device.createCommandEncoder();const pass=encoder.beginComputePass();
             pass.setPipeline(compute);if(resources.modelInput)pass.setBindGroup(0,resources.modelInput);pass.setBindGroup(1,resources.input);
             pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
+            if(recover){
+              stage="relief-readback";
+              encoder.copyTextureToBuffer({texture},{buffer:readback,bytesPerRow:rowBytes},{width,height});
+              device.queue.submit([encoder.finish()]);
+              await readback.mapAsync(GPUMapMode.READ);
+              let pixels;
+              try{pixels=new Uint8Array(readback.getMappedRange().slice(0));}finally{readback.unmap();}
+              if(closed||lost)throw Error("E_MARS_GPU_LOST");
+              stage="relief-cpu-recovery";recovery=recover(pixels,rowBytes,width,height,params);
+              if(recovery.resolved>0)device.queue.writeTexture({texture},pixels,{bytesPerRow:rowBytes,rowsPerImage:height},{width,height});
+              encoder=device.createCommandEncoder();
+            }
             stage="canvas-texture";
             const render=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
               loadOp:"clear",storeOp:"store",clearValue:{r:0,g:0,b:0,a:1}}]});
@@ -1084,7 +1098,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
             stage="queue-completion";await device.queue.onSubmittedWorkDone();
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
-          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height};
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery};
         }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
         finally{busy=false;if(!lost)stage="idle"}
       }};
@@ -2642,6 +2656,36 @@ const reliefFrameEntry=roundedAnalyticFrameShader.slice(roundedAnalyticFrameShad
   }`);
 export const reliefAnalyticFrameShader=reliefAnalyticRayShader+reliefFrameEntry;
 export const reliefMotifFrameShader=reliefMotifRayShader+reliefFrameEntry;
+// Preserve status separately from color in the internal render texture. The
+// final canvas is opaque; unresolved amber remains visible after recovery.
+export function reliefRecoveryShader(code){
+  const from="vec4f(color/255.0,1.0)",display="return textureLoad(displayImage,vec2i(p.xy),0);";
+  seatNeed(code.split(from).length===2&&code.split(display).length===2,"E_ANALYTIC_RECOVERY_SHADER");
+  return code.replace(from,"vec4f(color/255.0,select(1.0,0.0,v.summary.x==2.0))")
+    .replace(display,"return vec4f(textureLoad(displayImage,vec2i(p.xy),0).rgb,1.0);");
+}
+export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,limit=8192){
+  seatNeed(pixels instanceof Uint8Array&&Number.isInteger(width)&&width>0&&width<=840&&
+    Number.isInteger(height)&&height>0&&height<=630&&Number.isInteger(rowBytes)&&rowBytes>=width*4&&
+    pixels.length===rowBytes*height&&params instanceof Float32Array&&params.length===16&&
+    params.every(Number.isFinite)&&Number.isInteger(limit)&&limit>=0&&limit<=8192,"E_ANALYTIC_RECOVERY");
+  const f=Math.fround,d=Array.from(params.subarray(12,15)),clamp=new Uint8ClampedArray(3);
+  const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,remaining:0};
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const i=y*rowBytes+x*4;
+    if(pixels[i+3]!==0)continue;
+    counts.initial++;
+    if(counts.retried>=limit)continue;
+    counts.retried++;
+    const o=[0,1,2].map(j=>f(f(params[j]+f(x*params[4+j]))+f(y*params[8+j])));
+    const v=traceReliefAnalyticPacket(packet,o,d);
+    if(v.status==="UNRESOLVED")continue;
+    clamp.set(v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40]);
+    pixels.set(clamp,i);pixels[i+3]=255;counts.resolved++;counts[v.status==="HIT"?"hit":"miss"]++;
+  }
+  counts.remaining=counts.initial-counts.resolved;
+  return counts;
+}
 function activeRounding(packet){
   return packet.rounding instanceof Float32Array&&packet.rounding.some((v,i)=>i%8===0&&v>0);
 }
@@ -2685,7 +2729,7 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=nul
   const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
-  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport);
+  return createGalleryGpu(canvas,hasRelief?reliefRecoveryShader(shader):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params)=>recoverReliefPixels(cameraPacket,pixels,rowBytes,width,height,params):null);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.

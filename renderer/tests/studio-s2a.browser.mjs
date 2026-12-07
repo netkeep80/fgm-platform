@@ -965,6 +965,10 @@ try{
         await changeGpu(()=>gallery.locator("#gallery-select").selectOption("mars27_relief_a8"));
         assert.equal(await gpuCanvas.getAttribute("data-revision"),"mars27_relief_a8");
         assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
+        const recovery=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));
+        assert.ok(recovery.initial>0&&recovery.resolved>0&&recovery.remaining<recovery.initial);
+        assert.equal(recovery.resolved,recovery.hit+recovery.miss);assert.equal(recovery.initial,recovery.resolved+recovery.remaining);
+        console.log("STUDIO_A8D_SEAT_RECOVERY",JSON.stringify(recovery));
         await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
         console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
       }
