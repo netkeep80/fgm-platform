@@ -191,7 +191,8 @@ try{
     p.model.seed=deriveSeed(p,"model");return p;
   }
   const anchors=[[12,13,10],[11.95,12.95,10],[8,13,10],[12,10,10],[10,10,10],
-    [7,10,10],[8.5,10,10],[10,12.5,10],[10,10,11.2],[10,13,14]];
+    [7,10,10],[8.5,10,10],[10,12.5,10],[10,10,11.2],[10,13,14],
+    [11.98,12.98,10],[11.94,12.94,10],[8.02,12.98,10],[10,12.51,13.98],[12.745,10,11.19]];
   const grid=points.slice();
   for(let i=0;i<20;i++)for(let j=0;j<20;j++)for(let k=0;k<16;k++)grid.push([6+(i+.37)*.4,6+(j+.41)*.4,6+(k+.43)*.5]);
   grid.push(...anchors);
@@ -228,6 +229,21 @@ try{
       assert.ok(Math.abs(values[offset+1])<1e-12); // r/4 inset
       assert.equal(values[offset+2],0); // protected left edge
       assert.equal(values[offset+3],0); // isolated planar face
+      // Наблюдаем изменение заполненности, не просто скалярной величины.
+      assert.ok(Math.max(...constraints(box,anchors[10]))<0&&values[offset+10]>0);
+      assert.ok(values[offset+11]<0); // interior after rounding
+      assert.ok(values[offset+12]<0); // protected left corner
+    }
+    if(index===2){
+      const offset=grid.length-anchors.length;
+      assert.ok(Math.max(...constraints(sphere,anchors[14]))<0&&values[offset+14]>0);
+    }
+    if(index===5){
+      const offset=grid.length-anchors.length;
+      // Полуплоскость x=0 вместе с внутренней стенкой: прежняя граничная точка срезана.
+      assert.ok(values[offset+7]>0);
+      assert.equal(values[offset+5],0); // isolated outer radial wall
+      assert.equal(values[offset+6],0); // isolated inner radial wall
     }
     if(cut)assert.ok(values[grid.length-anchors.length+4]>0,"protected through-hole remains empty");
     results.push({index,inside,changed:localChanged,cut});

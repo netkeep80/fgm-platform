@@ -4,7 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <functional>
+#include <cstddef>
 #include <set>
 #include <string>
 #include <vector>
@@ -77,7 +77,12 @@ double rounded(const Constraints& c,double width,double maximum){
     if(width==0)return maximum;
     auto sorted=c.f;
     for(std::size_t i=0;i<c.n;++i)sorted[i]-=maximum;
-    std::sort(sorted.begin(),sorted.begin()+static_cast<std::ptrdiff_t>(c.n),std::greater<double>());
+    // Шесть элементов максимум; фиксированное число сравнений ограничено 15.
+    for(std::size_t i=1;i<c.n;++i){
+        const double v=sorted[i];std::size_t j=i;
+        while(j>0&&sorted[j-1]<v){sorted[j]=sorted[j-1];--j;}
+        sorted[j]=v;
+    }
     double sum=0,tau=0;
     for(std::size_t i=0;i<c.n;++i){
         const double next=sum+sorted[i],threshold=(next-width)/static_cast<double>(i+1);

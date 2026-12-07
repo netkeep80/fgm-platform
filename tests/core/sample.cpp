@@ -60,7 +60,10 @@ int main(int argc, char** argv) {
       for(const auto& p:{fgm::Point{12,13,10},fgm::Point{11.95,12.95,10},
         fgm::Point{8,13,10},fgm::Point{12,10,10},fgm::Point{10,10,10},
         fgm::Point{7,10,10},fgm::Point{8.5,10,10},fgm::Point{10,12.5,10},
-        fgm::Point{10,10,11.2},fgm::Point{10,13,14}})
+        fgm::Point{10,10,11.2},fgm::Point{10,13,14},
+        fgm::Point{11.98,12.98,10},fgm::Point{11.94,12.94,10},
+        fgm::Point{8.02,12.98,10},fgm::Point{10,12.51,13.98},
+        fgm::Point{12.745,10,11.19}})
         points.push_back(p);
     }
     std::cout.imbue(std::locale::classic());
