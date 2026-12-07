@@ -2,6 +2,7 @@
 #include <fgm/evaluator.hpp>
 #ifdef FGMP_AXIS_SECTOR_CONSUMER
 #include "axis-sector.hpp"
+#include "analytic-relief.hpp"
 #endif
 #include <fstream>
 #include <iomanip>
@@ -15,13 +16,15 @@
 int main(int argc, char** argv) {
   try {
 #ifdef FGMP_AXIS_SECTOR_CONSUMER
-    const bool sector=argc==4||argc==5;
+    const bool resource=argc==4||argc==5;
+    const bool sector=resource&&std::string_view(argv[2])=="--sector";
+    const bool relief=resource&&std::string_view(argv[2])=="--relief";
     const bool reverse=argc==3||argc==5;
-    if(argc<2||argc>5||(sector&&std::string_view(argv[2])!="--sector")||
+    if(argc<2||argc>5||(resource&&!sector&&!relief)||
        (reverse&&std::string_view(argv[argc-1])!="--reverse"))
       throw std::runtime_error("E_ARGUMENT");
 #else
-    constexpr bool sector=false;
+    constexpr bool sector=false,relief=false;
     const bool reverse=argc==3;
     if(argc<2||argc>3||(reverse&&std::string_view(argv[2])!="--reverse"))
       throw std::runtime_error("E_ARGUMENT");
@@ -31,12 +34,12 @@ int main(int argc, char** argv) {
     const std::string bytes(std::istreambuf_iterator<char>{file}, {});
     fgm::VolumeResolver resolve;
 #ifdef FGMP_AXIS_SECTOR_CONSUMER
-    if(sector){
-      std::ifstream resource(argv[3],std::ios::binary);
-      if(!resource)throw fgm::Error("E_SEAT_SECTOR");
-      std::string source(std::istreambuf_iterator<char>{resource},{});
-      resolve=[source=std::move(source)](const fgm::VolumeDescriptor& d){
-        return fgmr::prepare_axis_sector(d,source);
+    if(resource){
+      std::ifstream input(argv[3],std::ios::binary);
+      if(!input)throw fgm::Error(relief?"E_ANALYTIC_RELIEF":"E_SEAT_SECTOR");
+      std::string source(std::istreambuf_iterator<char>{input},{});
+      resolve=[source=std::move(source),relief](const fgm::VolumeDescriptor& d){
+        return relief?fgmr::prepare_analytic_relief(d,source):fgmr::prepare_axis_sector(d,source);
       };
     }
 #endif
@@ -51,6 +54,15 @@ int main(int argc, char** argv) {
       points.push_back(point);
     if(sector)for(int i=0;i<40;++i)for(int j=0;j<40;++j)for(int k=0;k<48;++k)
       points.push_back({2+(i+.37)/2,2+(j+.41)/2,-1+(k+.43)/2});
+    if(relief){
+      for(int i=0;i<20;++i)for(int j=0;j<20;++j)for(int k=0;k<16;++k)
+        points.push_back({6+(i+.37)*.4,6+(j+.41)*.4,6+(k+.43)*.5});
+      for(const auto& p:{fgm::Point{12,13,10},fgm::Point{11.95,12.95,10},
+        fgm::Point{8,13,10},fgm::Point{12,10,10},fgm::Point{10,10,10},
+        fgm::Point{7,10,10},fgm::Point{8.5,10,10},fgm::Point{10,12.5,10},
+        fgm::Point{10,10,11.2},fgm::Point{10,13,14}})
+        points.push_back(p);
+    }
     std::cout.imbue(std::locale::classic());
     std::cout << std::setprecision(std::numeric_limits<double>::max_digits10);
     for (std::size_t n = 0; n < points.size(); ++n) {

@@ -134,3 +134,121 @@ try{
   assert.equal(noResolver.status,1);assert.match(noResolver.stderr,/E_VOLUME/);
   console.log('FGM_A4E_NATIVE_SECTOR_PARITY_PASS',JSON.stringify({initial,ellipse:second,negative:12}));
 }finally{rmSync(dir,{recursive:true,force:true})}
+
+
+// A8-B1: native resolver, independent threshold-bisection oracle, Core public API.
+const reliefDir=mkdtempSync(join(tmpdir(),"fgmp-relief-parity-"));
+try{
+  const path=join(reliefDir,"rounded.fgm.json"),sourcePath=join(reliefDir,"resource.json");
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const box={kind:"box",center:[10,10,10],half:[2,3,4]},
+    sphere={kind:"clipped_sphere",center:[10,10,10],radius:3,clip:1.2},
+    sector={kind:"axis_sector",center:[10,10,10],half:[3,5,4],ratio:.5,angle:45};
+  const all={kind:"all"},protectedMask={kind:"halfspace",normal:[1,0,0],offset:0,width:1};
+  const description=(primitive,width,feature_min,mask=all)=>({primitive,rounding:{width},mask,relief:null,feature_min});
+  const variants=[description(box,.2,4,protectedMask),description(box,0,4),
+    description(sphere,.2,2.4),description(sphere,0,2.4),
+    description(sector,.12,1.5),description({...sector,angle:90},.12,1.5),description({...sector,angle:90},0,1.5)];
+  function constraints(s,p){
+    const q=p.map((v,i)=>v-s.center[i]);
+    if(s.kind==="box")return q.flatMap((v,i)=>[v-s.half[i],-v-s.half[i]]);
+    if(s.kind==="clipped_sphere")return [Math.hypot(...q)-s.radius,q[2]-s.clip,-q[2]-s.clip];
+    const [hx,hy,hz]=s.half,x=q[0]/hx,y=q[1]/hy,a=s.angle*Math.PI/180,k=Math.min(hx,hy),rad=Math.hypot(x,y);
+    const f=[k*(rad-1),k*(s.ratio-rad),q[2]-hz,-q[2]-hz];
+    if(s.angle===90)f.push(k*x);
+    else f.push(k*(Math.sin(a)*x+Math.cos(a)*y),k*(Math.sin(a)*x-Math.cos(a)*y));
+    return f;
+  }
+  function oracle(s,p){
+    const f=constraints(s.primitive,p),max=Math.max(...f),r=s.rounding.width;
+    if(r===0)return max;
+    const g=f.map(x=>x-max);
+    // Независимое монотонное решение суммы весов: не сортировка и не активный префикс.
+    let lo=-r,hi=0;
+    for(let i=0;i<54;i++){
+      const mid=(lo+hi)/2,w=g.reduce((a,x)=>a+Math.max(0,(x-mid)/r),0);
+      if(w>1)lo=mid;else hi=mid;
+    }
+    const w=g.map(x=>Math.max(0,(x-(lo+hi)/2)/r));
+    const correction=g.reduce((a,x,i)=>a+x*w[i],0)+r/2*(1-w.reduce((a,x)=>a+x*x,0));
+    const mask=s.mask,q=p.map((x,i)=>x-s.primitive.center[i]);
+    const v=mask.kind==="all"?1:Math.max(0,Math.min(1,(q.reduce((a,x,i)=>a+x*mask.normal[i],0)-mask.offset)/mask.width));
+    return max+v*v*(3-2*v)*correction;
+  }
+  function packageFor(digest,cut=false){
+    const program={version:"fgm-0",nodes:[{id:"body",op:"volume",source:"surface"}],root:"body"};
+    if(cut){
+      program.nodes.push({id:"size",op:"constant",type:"vec3",value:[.5,.5,5]},
+        {id:"hole",op:"box",halfSize:"size"},{id:"center",op:"constant",type:"vec3",value:[10,10,10]},
+        {id:"moved",op:"translate",field:"hole",offset:"center"},{id:"cut",op:"subtract",left:"body",right:"moved"});
+      program.root="cut";
+    }
+    const p={format:"fgm-package/1",interpreter:"fgm-0/1",model:{seed:"0".repeat(64),volumes:{surface:{format:"analytic_relief_v1",sha256:digest}},
+      contributions:[{id:"solid",material:"stone",priority:0,field:{op:"program",parameters:{},program}}]},
+      generation:{algorithm:"rounded_fixture",version:"1.0.0",parameters:{},resources:{surface:digest}}};
+    p.model.seed=deriveSeed(p,"model");return p;
+  }
+  const anchors=[[12,13,10],[11.95,12.95,10],[8,13,10],[12,10,10],[10,10,10],
+    [7,10,10],[8.5,10,10],[10,12.5,10],[10,10,11.2],[10,13,14]];
+  const grid=points.slice();
+  for(let i=0;i<20;i++)for(let j=0;j<20;j++)for(let k=0;k<16;k++)grid.push([6+(i+.37)*.4,6+(j+.41)*.4,6+(k+.43)*.5]);
+  grid.push(...anchors);
+  const run=(...args)=>execFileSync(binary,[path,"--relief",sourcePath,...args],{encoding:"utf8",maxBuffer:4*1024*1024});
+  let maxError=0,checked=0,changed=0,protectedCount=0,occupied=0,ambiguous=0;
+  const results=[];
+  for(const [index,s] of [...variants,variants[0]].entries()){
+    const cut=index===variants.length,source=canonical(s),digest=hash(source),p=packageFor(digest,cut);
+    writeFileSync(path,serializePackage(p));writeFileSync(sourcePath,source);
+    const reference=preparePackage(p,d=>{assert.equal(d.format,"analytic_relief_v1");assert.equal(d.sha256,digest);return p=>oracle(s,p)});
+    const rows=run().trim().split(/\r?\n/),reverse=run("--reverse").trim().split(/\r?\n/).reverse();
+    assert.deepEqual(rows,reverse);assert.equal(rows.length,grid.length);
+    let localChanged=0,inside=0;const values=[];
+    for(let i=0;i<grid.length;i++){
+      const [id,v,m,c,...rest]=rows[i].split("\t"),actual=Number(v),ref=reference(grid[i]),f0=Math.max(...constraints(s.primitive,grid[i]));
+      assert.equal(Number(id),i);assert.equal(rest.length,0);assert.ok(Number.isFinite(actual));
+      maxError=Math.max(maxError,Math.abs(actual-ref.value));
+      assert.ok(Math.abs(actual-ref.value)<=1e-12*Math.max(1,Math.abs(ref.value)),JSON.stringify({index,i,actual,want:ref.value}));
+      // Floating-point equality near the mathematical zero is not a robust sign witness.
+      if(Math.abs(ref.value)>1e-12){assert.equal(actual<0,ref.value<0);assert.equal(m,ref.material??"-");assert.equal(c,ref.contributor??"-");}
+      else ambiguous++;
+      if(!cut){
+        assert.ok(actual>=f0-1e-12&&actual<=f0+s.rounding.width/2+1e-12);
+        if(s.rounding.width===0||s.mask.kind==="halfspace"&&grid[i][0]<=10){assert.ok(Math.abs(actual-f0)<=1e-12);protectedCount++;}
+        if(actual-f0>1e-8){changed++;localChanged++;}
+      }
+      values.push(actual);checked++;inside+=+(actual<0);
+    }
+    assert.ok(inside>0);occupied+=inside;
+    if(s.rounding.width>0&&!cut)assert.ok(localChanged>0,"rounding must change field");
+    if(index===0){
+      const offset=grid.length-anchors.length;
+      assert.ok(Math.abs(values[offset]-.05)<1e-12); // exterior at original right edge
+      assert.ok(Math.abs(values[offset+1])<1e-12); // r/4 inset
+      assert.equal(values[offset+2],0); // protected left edge
+      assert.equal(values[offset+3],0); // isolated planar face
+    }
+    if(cut)assert.ok(values[grid.length-anchors.length+4]>0,"protected through-hole remains empty");
+    results.push({index,inside,changed:localChanged,cut});
+  }
+  const valid=variants[0],good=canonical(valid),bad=[
+    canonical({...valid,relief:{seed:0}}),canonical({...valid,feature_min:0}),
+    canonical({...valid,feature_min:5}),canonical({...valid,rounding:{width:.41}}),
+    canonical({...valid,rounding:{width:-.01}}),canonical({...valid,mask:{kind:"halfspace",normal:[.5,0,0],offset:0,width:1}}),
+    canonical({...valid,mask:{...protectedMask,width:0}}),canonical({...valid,primitive:{...box,half:[0,3,4]}}),
+    canonical({...valid,primitive:{...sphere,clip:3}}),canonical({...valid,primitive:{...sector,angle:91}}),
+    canonical({...valid,primitive:{...sector,ratio:1}}),
+    good.replace('"width":0.2','"width":0.2,"width":0.2'),canonical({...valid,extra:1}),
+    "\uFEFF"+good,good+"\u0000"
+  ];
+  function reject(source,p=packageFor(hash(source))){
+    writeFileSync(path,serializePackage(p));writeFileSync(sourcePath,source);
+    const x=spawnSync(binary,[path,"--relief",sourcePath],{encoding:"utf8"});
+    assert.equal(x.status,1);assert.match(x.stderr,/E_VOLUME/);
+  }
+  for(const s of bad)reject(s);
+  reject(good+" ",packageFor(hash(good)));
+  const wrong=packageFor(hash(good));wrong.model.volumes.surface.format="wrong";reject(good,wrong);
+  console.log("A8B1_NATIVE_ROUNDED_PASS",JSON.stringify({checked,changed,protectedCount,occupied,nearZero:ambiguous,maxError,negative:bad.length+2,results}));
+}finally{rmSync(reliefDir,{recursive:true,force:true})}
