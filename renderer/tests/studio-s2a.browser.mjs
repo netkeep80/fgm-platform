@@ -738,8 +738,40 @@ try{
       console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64,ms1,ms10,ms100,deviceLoss:true,autoFallback:true,unavailableAdapter:true,realRetry:true,singleMode:true}));
 
 
-      // A4c is another revision in the existing viewer, not a second UI.
-      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_curved_a4b"));
+      // A4c/A5c use the same viewer, initially automatic GPU.
+      await changeGpu(()=>gallery.locator("#gallery-select").selectOption("mars27_curved_a4b"));
+      assert.equal(await gpuCanvas.getAttribute("data-revision"),"mars27_curved_a4b");
+      assert.equal(await gpuCanvas.getAttribute("data-mode"),"3d");
+      assert.equal(await gpuCanvas.getAttribute("data-uniform-bytes"),"64");
+      assert.equal(await gpuCanvas.isVisible(),true);assert.equal(await canvas.isVisible(),false);
+      const seatGpuStart=await gpuCanvas.screenshot();
+      const seatGpuColors=await gallery.evaluate(async(bytes)=>{
+        const bitmap=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
+        const c=document.createElement("canvas");c.width=bitmap.width;c.height=bitmap.height;
+        const ctx=c.getContext("2d");ctx.drawImage(bitmap,0,0);bitmap.close();
+        const d=ctx.getImageData(0,0,c.width,c.height).data,s=new Set();
+        for(let i=0;i<d.length;i+=4)s.add(d[i]*65536+d[i+1]*256+d[i+2]);return s.size;
+      },Array.from(seatGpuStart));
+      assert.ok(seatGpuColors>30,"A5c autonomous GPU colors");
+      await changeGpu(()=>gallery.locator("#gallery-100x").click());
+      assert.equal(await gpuCanvas.getAttribute("data-zoom"),"100");
+      assert.notDeepEqual(await gpuCanvas.screenshot(),seatGpuStart);
+      await changeGpu(()=>gallery.locator("#gallery-reset").click());
+      assert.deepEqual(await gpuCanvas.screenshot(),seatGpuStart);
+      const seatBeforeLoss=await frame();
+      await gallery.evaluate(()=>globalThis.__r4bGalleryDevice.destroy());await waitFrame(seatBeforeLoss);
+      assert.equal(await gpuCanvas.getAttribute("data-state"),"ERROR");
+      assert.equal(await canvas.getAttribute("data-backend"),"cpu");
+      assert.equal(await canvas.getAttribute("data-revision"),"mars27_curved_a4b");
+      assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
+      assert.match(await gallery.locator("#gallery-detail").textContent(),/используется CPU/);
+      await chooseBackend("cpu");
+      await changeGpu(()=>chooseBackend("auto"));
+      assert.equal(await gpuCanvas.getAttribute("data-revision"),"mars27_curved_a4b");
+      await change(()=>chooseBackend("cpu"));
+      console.log("STUDIO_A5C_ANALYTIC_CANVAS_PASS",JSON.stringify({colors:seatGpuColors,uniformBytes:64,zoom100:true,deviceLoss:true,retry:true,sharedViewer:true}));
+      // Keep the accepted CPU A4c witness unmodified in scope.
+      await change(()=>gallery.locator("#gallery-reset").click());
       assert.equal(await canvas.getAttribute("data-revision"),"mars27_curved_a4b");
       assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"AUTONOMOUS");
       assert.equal(await gallery.locator("#gallery-directory").isDisabled(),true);
@@ -761,6 +793,7 @@ try{
       assert.equal(await digestFrame(),startFrame);
       assert.equal(await gallery.locator("#gallery-directory").isDisabled(),false);
       console.log("STUDIO_A4C_AUTONOMOUS_SEAT_PASS",JSON.stringify({colors:seatColors,sourceIndependent:true,sharedViewer:true,exportDisabled:true}));
+      await chooseBackend("auto");
 
       // A5a: one model-parameter shader, diagnostic readback only.
       const analytic=await gallery.evaluate(async()=>{
@@ -817,7 +850,7 @@ try{
       const analyticRays=await gallery.evaluate(()=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,surfaceCamera,seatResearchFit}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -899,7 +932,42 @@ try{
       const mutated=part(3,[2,0,0],[6,2,1],0,.25);
       await run(packet(mutated),[[[-10,0,0],[1,0,0]],[[2,0,0],[-1,0,0]]],true);
       if(unresolved>grid*.02||hitCount<1000||missCount<1000||changed<100)throw Error("A5B2_COVERAGE "+JSON.stringify({grid,hitCount,missCount,unresolved,changed}));
-      return {grid,synthetic,hitCount,missCount,unresolved,changed,maxDepth,maxNormal,maxRGB,adapter:adapter.info?.architecture};
+      const rayGrid={grid,synthetic,hitCount,missCount,unresolved,changed,maxDepth,maxNormal,maxRGB};
+      const frameModule=device.createShaderModule({code:analyticFrameShader});
+      const frameErrors=(await frameModule.getCompilationInfo()).messages.filter(m=>m.type==="error");
+      if(frameErrors.length)throw Error(frameErrors.map(e=>e.message).join("\n"));
+      const framePipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module:frameModule,entryPoint:"frame"}});
+      let directPixels=0,directBad=0,directMax=0;
+      for(const packet of [base,alternate])for(const zoom of [1,4,100]){
+        const w=40,h=30,stride=Math.ceil(w*4/256)*256;
+        const params=analyticGpuCamera(packet,{yaw:.71,pitch:.43,zoom,pan:[.2,-.3,.1],width:w,height:h});
+        const rays=[],f=Math.fround;
+        for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+          rays.push([[0,1,2].map(i=>f(f(params[i]+f(x*params[4+i]))+f(y*params[8+i]))),Array.from(params.subarray(12,15))]);
+        }
+        const expected=await run(packet,rays,false);
+        const model=device.createBuffer({size:packet.data.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+        const uniform=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
+        const tex=device.createTexture({size:[w,h],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
+        const read=device.createBuffer({size:stride*h,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
+        try{
+          device.queue.writeBuffer(model,0,packet.data);device.queue.writeBuffer(uniform,0,params);
+          const input=device.createBindGroup({layout:framePipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:model}}]});
+          const camera=device.createBindGroup({layout:framePipeline.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:tex.createView()}]});
+          const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(framePipeline);pass.setBindGroup(0,input);pass.setBindGroup(1,camera);
+          pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
+          enc.copyTextureToBuffer({texture:tex},{buffer:read,bytesPerRow:stride},{width:w,height:h});device.queue.submit([enc.finish()]);
+          await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange());
+          for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+            const i=y*w+x,a=expected.subarray(i*12,i*12+12),rgba=a[0]===0?[18,27,40,255]:a[0]===2?[212,156,79,255]:[...Array.from(a.subarray(8,11),Math.round),255];
+            let bad=false;for(let c=0;c<4;c++){const e=Math.abs(raw[y*stride+x*4+c]-rgba[c]);directMax=Math.max(directMax,e);if(e>1)bad=true;}
+            if(bad)directBad++;directPixels++;
+          }
+          read.unmap();
+        }finally{read.destroy();tex.destroy();uniform.destroy();model.destroy();}
+      }
+      if(directBad>0)throw Error("A5C_DIRECT_PARITY "+JSON.stringify({directPixels,directBad,directMax}));
+      return {...rayGrid,directPixels,directBad,directMax,adapter:adapter.info?.architecture};
     }finally{device.destroy()}
   })();
 });
