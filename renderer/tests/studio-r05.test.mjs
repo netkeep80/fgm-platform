@@ -1288,3 +1288,9 @@ test("A8-D adaptive prefix excludes empty intervals without changing full field 
   assert.ok(adaptive.prefixCulls>0);assert.ok(adaptive.octaves<full.octaves);
   console.log("STUDIO_A8D_PREFIX_PASS",JSON.stringify({rays,full,adaptive}));
 });
+
+test("A8-D: the actual relief seat default view resolves near-tangent rays",async()=>{
+  const {packet}=await admitAnalyticBundle(await buildReliefSeatBundle());
+  const frame=renderAnalyticPacket(packet,Math.PI/4,Math.asin(1/Math.sqrt(3)),1,140,105);
+  assert.equal(frame.counts.HIT,1577);assert.equal(frame.counts.MISS,13123);assert.equal(frame.counts.UNRESOLVED,0);
+});

@@ -1976,7 +1976,7 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
       }
       return max+tau;
     }
-    function derivative(a,z,A,Z,M){
+    function derivative(a,z,A,Z,M,direction=dir,signedMaskSlope=maskSlope){
       const h=(z-a)/2,rad=L0*h+guard;
       const lows=M.fs.map(x=>x-rad),highs=M.fs.map(x=>x+rad);
       const maximum=Math.max(...lows);
@@ -1984,7 +1984,7 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
         // Convex radial norm: right endpoint; concave inner norm: left.
         const end=(kind===3&&i===1)?A:Z;
         const gradient=end.gs[i];
-        return gradient?Math.min(L0,dot(gradient,dir)+guard):L0;
+        return gradient?Math.min(L0,dot(gradient,direction)+guard):L0;
       });
       const hard=highs.map((v,i)=>v>=maximum?i:-1).filter(i=>i>=0);
       const mlo=Math.min(A.m,Z.m),mhi=Math.max(A.m,Z.m);
@@ -2000,14 +2000,14 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
       }
       const mix=m=>(1-m)*hardUpper+m*softUpper;
       let upper=Math.max(mix(mlo),mix(mhi));
-      if(maskSlope>0&&mhi>0&&mlo<1)upper+=r[0]/2*1.5*maskSlope;
+      if(signedMaskSlope>0&&mhi>0&&mlo<1)upper+=r[0]/2*1.5*signedMaskSlope;
       if(amplitude>0&&mhi>0){
         // Noise is C1 across cell boundaries. Each cell has |H_ii|<=12,
         // |H_ij|<=9, hence ||H||_2<=30. Directional slope may use the
         // tighter of global bound and midpoint slope with Hessian margin.
-        const lower=Math.max(-D,dot(M.noise.gradient,dir)-H*h-guard);
+        const lower=Math.max(-D,dot(M.noise.gradient,direction)-H*h-guard);
         upper+=Math.max(-mlo*lower,-mhi*lower);
-        if(mlo<1)upper+=Math.min(amplitude,Math.abs(M.noise.value)+D*h+guard)*1.5*Math.abs(maskSlope);
+        if(mlo<1)upper+=Math.min(amplitude,Math.abs(M.noise.value)+D*h+guard)*1.5*Math.abs(signedMaskSlope);
       }
       const hardUsed=r[0]===0||mlo<1,softUsed=r[0]>0&&mhi>0;
       const active=new Set([...(hardUsed?hard:[]),...(softUsed?soft:[])]);
@@ -2044,6 +2044,11 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
       A=A??evaluate(a);Z=Z??evaluate(z);
       if(!A||!Z||A.value< -guard)return unknown();
       const bound=derivative(a,z,A,Z,M);
+      if(A.value>guard&&Z.value>guard){
+        const reverse=derivative(a,z,Z,A,M,dir.map(v=>-v),-maskSlope);
+        if(M.value>Math.max(0,bound.upper,reverse.upper)*(z-a)/2+guard||
+          A.value>Math.max(0,reverse.upper)*(z-a)/2+guard&&Z.value>Math.max(0,bound.upper)*(z-a)/2+guard)return miss();
+      }
       if(bound.upper< -1e-7){
         if(Z.value>guard)return miss();
         if(A.value>guard&&Z.value< -guard)return refine(a,z,A,Z,level);
@@ -2580,6 +2585,15 @@ struct RrValue {`);
     replace("rrEval(a,r,q0+"+arg+"*dir)","rrEval(a,r,q0+"+arg+"*dir,hp)");
   }
   replace("rrDerivative(a,r,dir,hi-lo,A,Z,M,L0,guard)","rrDerivative(a,r,dir,hi-lo,A,Z,M,L0,guard,nb,coordinateGuard)");
+  replace("    if(bound.upper< -1e-6){",`    // The reverse derivative bounds the negative forward derivative.
+    // Endpoints and midpoint therefore provide certified positive half spans.
+    if(A.value>guard&&Z.value>guard){
+      let reverse=rrDerivative(a,r,-dir,hi-lo,Z,A,M,L0,guard,nb,coordinateGuard);
+      let h=(hi-lo)*0.5;
+      if(M.value>max(0.0,max(bound.upper,reverse.upper))*h+guard||
+        (A.value>max(0.0,reverse.upper)*h+guard&&Z.value>max(0.0,bound.upper)*h+guard)){continue;}
+    }
+    if(bound.upper< -1e-6){`);
   replace("rrDerivative(a,r,dir,hi-lo,A,Z,R,L0,guard)","rrDerivative(a,r,dir,hi-lo,A,Z,R,L0,guard,nb,coordinateGuard)");
   replace("arrayLength(&roundingParts)!=n||limit","arrayLength(&roundingParts)!=n||arrayLength(&reliefParts)!=n||limit");
   replace("    let h=vec3f(a.v[1].xy,select(a.v[1].z,a.v[1].w,kind==2u))+vec3f(0.0003);",`    let hp=reliefParts[i];if(!rnValid(hp)){return rrStatus(2u,0u);}
