@@ -2664,13 +2664,14 @@ export function reliefRecoveryShader(code){
   return code.replace(from,"vec4f(color/255.0,select(1.0,0.0,v.summary.x==2.0))")
     .replace(display,"return vec4f(textureLoad(displayImage,vec2i(p.xy),0).rgb,1.0);");
 }
-export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,limit=8192){
+export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,limit=8192,subpixelLimit=2048){
   seatNeed(pixels instanceof Uint8Array&&Number.isInteger(width)&&width>0&&width<=840&&
     Number.isInteger(height)&&height>0&&height<=630&&Number.isInteger(rowBytes)&&rowBytes>=width*4&&
     pixels.length===rowBytes*height&&params instanceof Float32Array&&params.length===16&&
-    params.every(Number.isFinite)&&Number.isInteger(limit)&&limit>=0&&limit<=8192,"E_ANALYTIC_RECOVERY");
+    params.every(Number.isFinite)&&Number.isInteger(limit)&&limit>=0&&limit<=8192&&
+    Number.isInteger(subpixelLimit)&&subpixelLimit>=0&&subpixelLimit<=2048,"E_ANALYTIC_RECOVERY");
   const f=Math.fround,d=Array.from(params.subarray(12,15)),clamp=new Uint8ClampedArray(3);
-  const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,remaining:0};
+  const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,subpixelRetried:0,subpixelRays:0,sampled:0,mixed:0,remaining:0};
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     const i=y*rowBytes+x*4;
     if(pixels[i+3]!==0)continue;
@@ -2683,7 +2684,35 @@ export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,l
     clamp.set(v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40]);
     pixels.set(clamp,i);pixels[i+3]=255;counts.resolved++;counts[v.status==="HIT"?"hit":"miss"]++;
   }
-  counts.remaining=counts.initial-counts.resolved;
+  // A second pass integrates the pixel footprint. It does NOT certify the
+  // central ray. All four subrays must resolve; mixed coverage is averaged
+  // in linear light rather than voting for a surface or painting a neighbor.
+  // Alpha 128 marks a sampled display estimate; alpha 255 is a resolved
+  // center; alpha 0 is still unknown. The final canvas remains opaque.
+  const toLinear=v=>{const c=v/255;return c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4)};
+  const toRgb=v=>255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);
+  let visited=0;
+  outer:for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    const i=y*rowBytes+x*4;
+    if(pixels[i+3]!==0)continue;
+    // Center retries were processed in raster order; do not skip that stage
+    // for a pixel beyond the allowed center budget.
+    if(visited++>=counts.retried-counts.resolved||counts.subpixelRetried>=subpixelLimit)break outer;
+    counts.subpixelRetried++;
+    const sum=[0,0,0];let hits=0,allResolved=true;
+    for(const dy of [-.25,.25])for(const dx of [-.25,.25]){
+      const o=[0,1,2].map(j=>params[j]+(x+dx)*params[4+j]+(y+dy)*params[8+j]);
+      const v=traceReliefAnalyticPacket(packet,o,d);counts.subpixelRays++;
+      if(v.status==="UNRESOLVED"){allResolved=false;continue;}
+      const rgb=v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40];
+      if(v.status==="HIT")hits++;
+      for(let j=0;j<3;j++)sum[j]+=toLinear(rgb[j]);
+    }
+    if(!allResolved)continue;
+    clamp.set(sum.map(v=>toRgb(v/4)));pixels.set(clamp,i);pixels[i+3]=128;
+    counts.sampled++;if(hits>0&&hits<4)counts.mixed++;
+  }
+  counts.remaining=counts.initial-counts.resolved-counts.sampled;
   return counts;
 }
 function activeRounding(packet){

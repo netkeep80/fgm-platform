@@ -1311,9 +1311,26 @@ test("A8-D retry uses explicit status, original ray and bounded work; no color g
   const params=new Float32Array([3,0,0,0,0,3,0,0,0,0,0,0,-1,0,0,0]);
   const pixels=new Uint8Array(256);pixels.set([212,156,79,0,212,156,79,0,212,156,79,255,212,156,79,0]);
   const c=recoverReliefPixels(packet,pixels,256,4,1,params,2);
-  assert.deepEqual(c,{initial:3,retried:2,resolved:2,hit:1,miss:1,remaining:1});
+  assert.deepEqual(c,{initial:3,retried:2,resolved:2,hit:1,miss:1,subpixelRetried:0,subpixelRays:0,sampled:0,mixed:0,remaining:1});
   assert.deepEqual(Array.from(pixels.subarray(4,16)),[18,27,40,255,212,156,79,255,212,156,79,0]);
   const invalid={...packet,reliefData:words.slice()};invalid.reliefData[7]=5;
   assert.equal(recoverReliefPixels(invalid,pixels,256,4,1,params).remaining,1);
   assert.deepEqual(Array.from(pixels.subarray(12,16)),[212,156,79,0]);
+});
+
+test("A8-D subpixel footprint estimates a tangent pixel without certifying its center",()=>{
+  const geometry={ids:["neutral"],data:new Float32Array(48)};
+  geometry.data.set([0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,140,140,140,0]);
+  const words=new Uint32Array(12),f=new Float32Array(words.buffer);f.set([0,0,0,1,3,0,.25]);words[7]=4;words.set([1,2,3,4],8);
+  const packet={rounded:{geometry,rounding:new Float32Array([0,0,0,1,0,0,0,1])},reliefData:words};
+  const params=new Float32Array([3,1,0,0,0,1,0,0,0,0,1,0,-1,0,0,0]);
+  const pixels=new Uint8Array([212,156,79,0]),orig=pixels.slice();
+  assert.equal(traceReliefAnalyticPacket(packet,[3,1,0],[-1,0,0]).status,"UNRESOLVED");
+  const c=recoverReliefPixels(packet,pixels,4,1,1,params,1,1);
+  assert.deepEqual(c,{initial:1,retried:1,resolved:0,hit:0,miss:0,subpixelRetried:1,subpixelRays:4,sampled:1,mixed:1,remaining:0});
+  assert.equal(pixels[3],128);assert.ok(pixels[0]>18&&pixels[0]<100);assert.ok(pixels[1]>27&&pixels[1]<100);
+  const again=orig.slice();assert.deepEqual(recoverReliefPixels(packet,again,4,1,1,params,1,1),c);assert.deepEqual(again,pixels);
+  const disabled=orig.slice();assert.equal(recoverReliefPixels(packet,disabled,4,1,1,params,1,0).remaining,1);assert.deepEqual(disabled,orig);
+  const ambiguous=params.slice();ambiguous[5]=0;const still=orig.slice();
+  assert.equal(recoverReliefPixels(packet,still,4,1,1,ambiguous,1,1).remaining,1);assert.deepEqual(still,orig);
 });
