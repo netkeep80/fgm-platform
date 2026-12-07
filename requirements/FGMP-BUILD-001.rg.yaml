@@ -27,6 +27,10 @@ relations:
     target: { kind: artifact, path: scripts/check-ctest.mjs }
   - predicates: [ verified_by ]
     target: { kind: artifact, path: tests/ctest-gate.test.mjs }
+  - predicates: [ implemented_by ]
+    target: { kind: artifact, path: regenerator/src/axis-sector.cpp }
+  - predicates: [ implemented_by ]
+    target: { kind: artifact, path: regenerator/src/axis-sector.hpp }
   - predicates: [ documents ]
     target: { kind: artifact, path: docs/platform.md }
   - predicates: [ documents ]
