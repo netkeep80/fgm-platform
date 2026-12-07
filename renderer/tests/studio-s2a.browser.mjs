@@ -900,6 +900,30 @@ try{
       assert.equal(await digestFrame(),startFrame);await chooseBackend("auto");
       console.log("STUDIO_A7B1_MOTIF_VIEW_PASS",JSON.stringify({exactExport:true,cpuGpu:true,zoomReturn:true}));
 
+      // A7b.2a: synthetic bounded local 3D noise (no source-derived data).
+      const fractalEnvelope=JSON.parse(motifText),fractalAppearance=JSON.parse(fractalEnvelope.appearance);
+      fractalAppearance.parts.upper_plate.motifs.push({rgb:[32,95,20],factors:[{kind:"fractal_value",seed:49157,frequency:8,octaves:4}]});
+      fractalAppearance.parts.upright.motifs.push({rgb:[25,60,35],factors:[{kind:"fractal_value",seed:65535,frequency:12,octaves:3}]});
+      fractalEnvelope.appearance=canonical(fractalAppearance);fractalEnvelope.appearance_sha256=hash(fractalEnvelope.appearance);
+      const fractalText=canonical(fractalEnvelope),fractalBytes=Buffer.from(fractalText),fractalId="import_"+hash(fractalBytes);
+      await changeGpu(()=>upload(fractalBytes,"fractal-experiment.json"));
+      assert.equal(await gpuCanvas.getAttribute("data-revision"),fractalId);
+      const fractalGpu=await gpuCanvas.screenshot();assert.notDeepEqual(fractalGpu,motifGpu);
+      await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),fractalBytes);await summary.click();
+      await changeGpu(()=>gallery.locator("#gallery-100x").click());
+      assert.notDeepEqual(await gpuCanvas.screenshot(),fractalGpu);
+      await changeGpu(()=>gallery.locator("#gallery-reset").click());
+      assert.deepEqual(await gpuCanvas.screenshot(),fractalGpu);
+      await change(()=>chooseBackend("cpu"));assert.equal(await canvas.getAttribute("data-revision"),fractalId);
+      const fractalCpu=await digestFrame();
+      await change(()=>gallery.locator("#gallery-100x").click());
+      await change(()=>gallery.locator("#gallery-reset").click());
+      assert.equal(await digestFrame(),fractalCpu);
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+      assert.equal(await digestFrame(),startFrame);await chooseBackend("auto");
+      console.log("STUDIO_A7B2A_FRACTAL_VIEW_PASS",JSON.stringify({exactExport:true,cpuGpu:true,zoomReturn:true}));
+
+
 
 
       // A5a: one model-parameter shader, diagnostic readback only.
@@ -954,10 +978,10 @@ try{
       });
       console.log("STUDIO_A5A_PARAMETERIZED_GPU_PASS",JSON.stringify(analytic));
 
-      const analyticRays=await gallery.evaluate(({detailText,motifText})=>{
+      const analyticRays=await gallery.evaluate(({detailText,motifText,fractalText})=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,analyticMotifFrameShader}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -1045,23 +1069,23 @@ try{
       if(frameErrors.length)throw Error(frameErrors.map(e=>e.message).join("\n"));
       const framePipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module:frameModule,entryPoint:"frame"}});
       let directPixels=0,directBad=0,directMax=0;
-      for(const packet of [base,alternate])for(const zoom of [1,4,100]){
+      async function directFrame(packet,zoom,activeFramePipeline,activeRayPipeline=pipeline){
         const w=40,h=30,stride=Math.ceil(w*4/256)*256;
         const params=analyticGpuCamera(packet,{yaw:.71,pitch:.43,zoom,pan:[.2,-.3,.1],width:w,height:h});
         const rays=[],f=Math.fround;
         for(let y=0;y<h;y++)for(let x=0;x<w;x++){
           rays.push([[0,1,2].map(i=>f(f(params[i]+f(x*params[4+i]))+f(y*params[8+i]))),Array.from(params.subarray(12,15))]);
         }
-        const expected=await run(packet,rays,false);
+        const expected=await run(packet,rays,false,activeRayPipeline);
         const model=device.createBuffer({size:packet.data.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
         const uniform=device.createBuffer({size:64,usage:GPUBufferUsage.UNIFORM|GPUBufferUsage.COPY_DST});
         const tex=device.createTexture({size:[w,h],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
         const read=device.createBuffer({size:stride*h,usage:GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ});
         try{
           device.queue.writeBuffer(model,0,packet.data);device.queue.writeBuffer(uniform,0,params);
-          const input=device.createBindGroup({layout:framePipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:model}}]});
-          const camera=device.createBindGroup({layout:framePipeline.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:tex.createView()}]});
-          const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(framePipeline);pass.setBindGroup(0,input);pass.setBindGroup(1,camera);
+          const input=device.createBindGroup({layout:activeFramePipeline.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:model}}]});
+          const camera=device.createBindGroup({layout:activeFramePipeline.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:tex.createView()}]});
+          const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(activeFramePipeline);pass.setBindGroup(0,input);pass.setBindGroup(1,camera);
           pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
           enc.copyTextureToBuffer({texture:tex},{buffer:read,bytesPerRow:stride},{width:w,height:h});device.queue.submit([enc.finish()]);
           await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange());
@@ -1073,7 +1097,9 @@ try{
           read.unmap();
         }finally{read.destroy();tex.destroy();uniform.destroy();model.destroy();}
       }
+      for(const packet of [base,alternate])for(const zoom of [1,4,100])await directFrame(packet,zoom,framePipeline);
       if(directBad>0)throw Error("A5C_DIRECT_PARITY "+JSON.stringify({directPixels,directBad,directMax}));
+      const oldDirect={directPixels,directBad,directMax};
       // Independent numerical witness over the materialized 11-part model.
       grid=hitCount=missCount=unresolved=synthetic=maxDepth=maxNormal=maxRGB=0;
       const constructive=await compileSeatAnalyticPacket(detailText),detailRays=[];
@@ -1107,13 +1133,30 @@ try{
       }
       if(changedColors<100||unresolved>grid*.02)throw Error("A7B1_COVERAGE");
       const motifGrid={grid,hitCount,missCount,unresolved,maxDepth,maxNormal,maxRGB,changedColors,bytes:motif.data.byteLength};
-      return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,adapter:adapter.info?.architecture};
+      grid=hitCount=missCount=unresolved=synthetic=maxDepth=maxNormal=maxRGB=0;
+      const fractal=await compileSeatAnalyticPacket(fractalText),fractalResult=await run(fractal,rays,false,motifPipeline);
+      let noiseChanged=0;
+      for(let i=0;i<first.length;i+=12){
+        for(let c=0;c<8;c++)if(motifResult[i+c]!==fractalResult[i+c])throw Error("A7B2A_GEOMETRY_CHANGED");
+        if(fractalResult[i]===1&&[8,9,10].some(c=>Math.abs(fractalResult[i+c]-motifResult[i+c])>1))noiseChanged++;
+      }
+      if(noiseChanged<100||unresolved>grid*.02)throw Error("A7B2A_COVERAGE");
+      const noiseGrid={grid,hitCount,missCount,unresolved,maxDepth,maxNormal,maxRGB,changedColors:noiseChanged};
+      const noiseModule=device.createShaderModule({code:analyticMotifFrameShader});
+      const noiseErrors=(await noiseModule.getCompilationInfo()).messages.filter(m=>m.type==="error");
+      if(noiseErrors.length)throw Error(noiseErrors.map(m=>m.message).join("\n"));
+      const noisePipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module:noiseModule,entryPoint:"frame"}});
+      directPixels=directBad=directMax=0;
+      for(const zoom of [1,4,100])await directFrame(fractal,zoom,noisePipeline,motifPipeline);
+      if(directBad>0)throw Error("A7B2A_DIRECT_PARITY "+JSON.stringify({directPixels,directBad,directMax}));
+      return {...rayGrid,...oldDirect,detailGrid,motifGrid,noiseGrid:{...noiseGrid,directPixels,directBad,directMax},adapter:adapter.info?.architecture};
     }finally{device.destroy()}
   })();
-},{detailText:detail.text,motifText});
+},{detailText:detail.text,motifText,fractalText});
       console.log("STUDIO_A5B2_GPU_RAY_PASS",JSON.stringify(analyticRays));
       console.log("STUDIO_A7A_GPU_PARITY_PASS",JSON.stringify(analyticRays.detailGrid));
       console.log("STUDIO_A7B1_GPU_MOTIF_PASS",JSON.stringify(analyticRays.motifGrid));
+      console.log("STUDIO_A7B2A_GPU_FRACTAL_PASS",JSON.stringify(analyticRays.noiseGrid));
 
 
       // Exercise exactly the same published module with a public synthetic

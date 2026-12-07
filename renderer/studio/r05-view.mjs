@@ -1336,6 +1336,11 @@ function packMotifFactor(f){
   const code="E_ANALYTIC_MOTIF";
   seatNeed(f&&typeof f==="object"&&!Array.isArray(f)&&typeof f.kind==="string",code);
   if(f.kind==="normal_z"){seatFields(f,["kind"],code);return [5,0,0,0];}
+  if(f.kind==="fractal_value"){
+    seatFields(f,["kind","seed","frequency","octaves"],code);
+    seatNeed(integer(f.seed,0,65535)&&Number.isFinite(f.frequency)&&f.frequency>=1&&f.frequency<=32&&integer(f.octaves,1,4),code);
+    return [6,f.seed,f.frequency,f.octaves];
+  }
   if(f.kind==="periodic"){
     seatFields(f,["kind","phase","count","sharpness"],code);
     seatNeed(Number.isFinite(f.phase)&&Math.abs(f.phase)<=Math.PI*2&&Number.isInteger(f.count)&&f.count>=1&&f.count<=16&&
@@ -1350,10 +1355,36 @@ function packMotifFactor(f){
   if(k===3)seatNeed(f.center>=0&&f.center<=Math.PI,code);
   return [k,f.center,f.width,f.power];
 }
+// Hash arithmetic is explicitly modulo 2^32; the high 24 bits have an
+// exact integer representation in f32. No random state, table or view input.
+function latticeValue(x,y,z,seed){
+  let h=(seed^Math.imul(x,0x9e3779b9)^Math.imul(y,0x85ebca6b)^Math.imul(z,0xc2b2ae35))>>>0;
+  h=Math.imul(h^(h>>>16),0x7feb352d)>>>0;
+  h=Math.imul(h^(h>>>15),0x846ca68b)>>>0;
+  return ((h^(h>>>16))>>>8)/16777215;
+}
+function valueNoise(p,seed){
+  const cell=p.map(Math.floor),u=p.map((v,i)=>{const a=v-cell[i];return a*a*(3-2*a)});
+  let value=0;
+  for(let z=0;z<2;z++)for(let y=0;y<2;y++)for(let x=0;x<2;x++){
+    value+=(x?u[0]:1-u[0])*(y?u[1]:1-u[1])*(z?u[2]:1-u[2])*
+      latticeValue(cell[0]+x,cell[1]+y,cell[2]+z,seed);
+  }
+  return value;
+}
+function fractalValue(q,seed,frequency,octaves){
+  let value=0,weight=1,total=0;
+  for(let i=0;i<octaves;i++){
+    value+=weight*valueNoise(q.map(x=>x*frequency),seed+i*1013);
+    total+=weight;weight*=.5;frequency*=2;
+  }
+  return value/total;
+}
 function motifFactor(f,q,n){
   const k=f[0];
   if(k===0)return 1;
   if(k===5)return Math.max(n[2],0);
+  if(k===6)return fractalValue(q,f[1],f[2],f[3]);
   const rho=Math.hypot(q[0],q[1]),gate=Math.min(1,rho/.01);
   if(k===4)return gate===0?0:gate*Math.exp(f[3]*(Math.cos(f[2]*(Math.atan2(q[1],q[0])-f[1]))-1));
   if(k===3&&gate===0)return 0;
@@ -1813,10 +1844,40 @@ fn frame(@builtin(global_invocation_id) id:vec3u){
 function withMotifShader(shader){
   return shader.replace("struct Part { v: array<vec4f,12> }","struct Part { v: array<vec4f,28> }")
     .replace(/fn rgb\(a:Part,p:vec3f,n:vec3f\)->vec3f\{[\s\S]*?\n\}/,`
+fn latticeValue(cell:vec3i,seed:u32)->f32{
+  let a=bitcast<vec3u>(cell);
+  var h=seed^(a.x*0x9e3779b9u)^(a.y*0x85ebca6bu)^(a.z*0xc2b2ae35u);
+  h=(h^(h>>16u))*0x7feb352du;
+  h=(h^(h>>15u))*0x846ca68bu;
+  return f32((h^(h>>16u))>>8u)/16777215.0;
+}
+fn valueNoise(p:vec3f,seed:u32)->f32{
+  let cell=vec3i(floor(p));let f=p-vec3f(cell);let u=f*f*(vec3f(3.0)-2.0*f);
+  var value=0.0;
+  for(var z=0i;z<2i;z++){
+    for(var y=0i;y<2i;y++){
+      for(var x=0i;x<2i;x++){
+        let w=select(1.0-u.x,u.x,x==1i)*select(1.0-u.y,u.y,y==1i)*select(1.0-u.z,u.z,z==1i);
+        value+=w*latticeValue(cell+vec3i(x,y,z),seed);
+      }
+    }
+  }
+  return value;
+}
+fn fractalValue(q:vec3f,seed:u32,frequency:f32,octaves:u32)->f32{
+  var freq=frequency;var weight=1.0;var total=0.0;var value=0.0;
+  for(var i=0u;i<4u;i++){
+    if(i>=octaves){break;}
+    value+=weight*valueNoise(q*freq,seed+i*1013u);
+    total+=weight;weight*=0.5;freq*=2.0;
+  }
+  return value/total;
+}
 fn motifFactor(f:vec4f,q:vec3f,n:vec3f)->f32{
   let k=u32(f.x);
   if(k==0u){return 1.0;}
   if(k==5u){return max(n.z,0.0);}
+  if(k==6u){return fractalValue(q,u32(f.y),f.z,u32(f.w));}
   let rho=length(q.xy);let gate=min(1.0,rho/0.01);
   if(k==4u){
     if(gate==0.0){return 0.0;}
