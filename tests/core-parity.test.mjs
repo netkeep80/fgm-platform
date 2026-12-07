@@ -1,7 +1,7 @@
 // Independent native public-API consumer against the existing JS semantic witness.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {buildSeatResearchBundle,openSeatResearchBundle} from '../renderer/studio/r05-view.mjs';
+import {buildSeatResearchBundle,openSeatResearchBundle,prepareAnalyticReliefResource} from '../renderer/studio/r05-view.mjs';
 import {execFileSync,spawnSync} from 'node:child_process';
 import {readFileSync,mkdtempSync,writeFileSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -197,12 +197,14 @@ try{
   for(let i=0;i<20;i++)for(let j=0;j<20;j++)for(let k=0;k<16;k++)grid.push([6+(i+.37)*.4,6+(j+.41)*.4,6+(k+.43)*.5]);
   grid.push(...anchors);
   const run=(...args)=>execFileSync(binary,[path,"--relief",sourcePath,...args],{encoding:"utf8",maxBuffer:4*1024*1024});
-  let maxError=0,checked=0,changed=0,protectedCount=0,occupied=0,ambiguous=0;
+  let maxError=0,checked=0,changed=0,protectedCount=0,occupied=0,ambiguous=0,maxBrowserField=0;
   const results=[];
   for(const [index,s] of [...variants,variants[0]].entries()){
     const cut=index===variants.length,source=canonical(s),digest=hash(source),p=packageFor(digest,cut);
     writeFileSync(path,serializePackage(p));writeFileSync(sourcePath,source);
     const reference=preparePackage(p,d=>{assert.equal(d.format,"analytic_relief_v1");assert.equal(d.sha256,digest);return p=>oracle(s,p)});
+    const evaluate=await prepareAnalyticReliefResource(p.model.volumes.surface,source);
+    const browserModel=preparePackage(p,()=>point=>evaluate(point).value);
     const rows=run().trim().split(/\r?\n/),reverse=run("--reverse").trim().split(/\r?\n/).reverse();
     assert.deepEqual(rows,reverse);assert.equal(rows.length,grid.length);
     let localChanged=0,inside=0;const values=[];
@@ -210,6 +212,9 @@ try{
       const [id,v,m,c,...rest]=rows[i].split("\t"),actual=Number(v),ref=reference(grid[i]),f0=Math.max(...constraints(s.primitive,grid[i]));
       assert.equal(Number(id),i);assert.equal(rest.length,0);assert.ok(Number.isFinite(actual));
       maxError=Math.max(maxError,Math.abs(actual-ref.value));
+      const browser=browserModel(grid[i]);
+      maxBrowserField=Math.max(maxBrowserField,Math.abs(actual-browser.value));
+      assert.ok(Math.abs(actual-browser.value)<=1e-12*Math.max(1,Math.abs(actual)),JSON.stringify({index,i,actual,browser:browser.value}));
       assert.ok(Math.abs(actual-ref.value)<=1e-12*Math.max(1,Math.abs(ref.value)),JSON.stringify({index,i,actual,want:ref.value}));
       // Floating-point equality near the mathematical zero is not a robust sign witness.
       if(Math.abs(ref.value)>1e-12){assert.equal(actual<0,ref.value<0);assert.equal(m,ref.material??"-");assert.equal(c,ref.contributor??"-");}
@@ -267,4 +272,5 @@ try{
   reject(good+" ",packageFor(hash(good)));
   const wrong=packageFor(hash(good));wrong.model.volumes.surface.format="wrong";reject(good,wrong);
   console.log("A8B1_NATIVE_ROUNDED_PASS",JSON.stringify({checked,changed,protectedCount,occupied,nearZero:ambiguous,maxError,negative:bad.length+2,results}));
+  console.log("A8B2_NATIVE_BROWSER_FIELD_PASS",JSON.stringify({checked,maxBrowserField}));
 }finally{rmSync(reliefDir,{recursive:true,force:true})}
