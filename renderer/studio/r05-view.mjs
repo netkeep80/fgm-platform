@@ -1469,3 +1469,95 @@ fn diagnostic(@builtin(global_invocation_id) id:vec3u){
   let a=parts[i];results[id.x]=vec4f(field(a,q.p.xyz),rgb(a,q.p.xyz,q.n.xyz));
 }
 `;
+
+// A5b.1: common analytic interval reference for the bounded A5a packet.
+export function traceAnalyticPacket(packet,o,d){
+  // Double precision reference for the admitted f32 packet, not a certificate.
+  // t is in the caller's ray parameterization; the internal distance is normalized.
+  const eps=1e-8, unknown=()=>({status:"UNRESOLVED"}), miss=()=>({status:"MISS"});
+  const data=packet?.data,ids=packet?.ids;
+  const vec=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
+  if(!(data instanceof Float32Array)||!Array.isArray(ids)||ids.length===0||
+    data.length!==48*ids.length||!vec(o)||!vec(d)||o.some(x=>Math.abs(x)>512))return unknown();
+  const length=Math.hypot(...d);
+  if(!Number.isFinite(length)||length<1e-6||length>512)return unknown();
+  const v=d.map(x=>x/length),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
+  const at=(q,t)=>q.map((x,i)=>x+t*v[i]);
+  const unit=n=>{const h=Math.hypot(...n);return h?n.map(x=>x/h):null};
+  const flip=n=>n?.map(x=>-x)??null;
+  const interval=()=>({l:-Infinity,h:Infinity,nl:null,nh:null,tl:false,th:false,amb:false});
+  const empty=I=>I.l>I.h+eps;
+  function bound(I,t,n,lower){
+    const k=lower?"l":"h",nk=lower?"nl":"nh",tk=lower?"tl":"th";
+    if(lower?t>I[k]+eps:t<I[k]-eps){I[k]=t;I[nk]=n;I[tk]=false}
+    else if(Math.abs(t-I[k])<=eps)I[tk]=true;
+  }
+  function clip(I,q,n,h){
+    const den=dot(n,v),num=h-dot(n,q);
+    if(den===0){if(num< -eps)return false;if(Math.abs(num)<=eps)I.amb=true}
+    else bound(I,num/den,unit(n),den<0);
+    return !empty(I);
+  }
+  function quad(q,scale,r,dim){
+    const u=q.slice(0,dim).map((x,i)=>x/scale[i]),w=v.slice(0,dim).map((x,i)=>x/scale[i]);
+    const A=dot(w,w),I=interval();
+    if(A===0){
+      const delta=Math.hypot(...u)-r;
+      if(delta>eps)return null;
+      if(Math.abs(delta)<=eps)I.amb=true;
+      return I;
+    }
+    const mid=-dot(u,w)/A,closest=u.map((x,i)=>x+mid*w[i]),dist=Math.hypot(...closest);
+    if(dist>r+eps)return null;
+    const span=Math.sqrt(Math.max(0,(r-dist)*(r+dist))/A);
+    const normal=t=>unit(at(q,t).map((x,i)=>i<dim?x/(scale[i]*scale[i]):0));
+    I.l=mid-span;I.h=mid+span;I.nl=normal(I.l);I.nh=normal(I.h);
+    if(Math.abs(dist-r)<=eps)I.amb=true;
+    return I;
+  }
+  let best=null,uncertain=false;
+  for(let j=0;j<ids.length;j++){
+    const k=j*48,kind=data[k+3],q=o.map((x,i)=>x-data[k+i]),h=Array.from(data.slice(k+4,k+7));
+    const planes=[],face=(n,b)=>planes.push([n,b]);
+    if(kind===1){
+      for(let i=0;i<3;i++)for(const sign of [-1,1]){
+        const n=[0,0,0];n[i]=sign;face(n,h[i]);
+      }
+    }else if(kind===2||kind===3){
+      for(const sign of [-1,1])face([0,0,sign],kind===2?data[k+7]:h[2]);
+      if(kind===3)for(const sign of [-1,1])face([data[k+9]/h[0],sign*data[k+10]/h[1],0],0);
+    }else return unknown();
+    let I=kind===1?interval():quad(q,kind===2?[1,1,1]:h,kind===2?h[0]:1,kind===2?3:2);
+    if(!I)continue;
+    if(!planes.every(([n,b])=>clip(I,q,n,b)))continue;
+    if(I.h< -eps)continue;
+    let spans=[I];
+    if(kind===3){
+      const J=quad(q,h,data[k+8],2);
+      if(J&&J.h>=I.l-eps&&J.l<=I.h+eps){
+        if(J.amb){uncertain=true;continue}
+        spans=[];
+        // Subtract the open inner radial interval. Keep both regular components.
+        if(J.l>I.l+eps){
+          spans.push({...I,h:Math.min(I.h,J.l),nh:J.l<I.h?flip(J.nl):I.nh});
+        }else if(Number.isFinite(J.l)&&Math.abs(J.l-I.l)<=eps)uncertain=true;
+        if(J.h<I.h-eps){
+          spans.push({...I,l:Math.max(I.l,J.h),nl:J.h>I.l?flip(J.nh):I.nl,tl:false});
+        }else if(Number.isFinite(J.h)&&Math.abs(J.h-I.h)<=eps)uncertain=true;
+      }
+    }
+    for(const S of spans){
+      if(S.h< -eps)continue;
+      if(S.amb||S.h-S.l<=eps||S.l<=eps||S.tl||!S.nl||!Number.isFinite(S.l)){
+        uncertain=true;continue;
+      }
+      if(!best||S.l<best.l-eps)best={...S,j,tie:false};
+      else if(Math.abs(S.l-best.l)<=eps)best.tie=true;
+    }
+  }
+  if(uncertain||best?.tie)return unknown();
+  if(!best)return miss();
+  const p=at(o,best.l),n=best.nl;
+  return {status:"HIT",owner:ids[best.j],part:best.j,t:best.l/length,n,
+    rgb:sampleAnalyticPacket(data,best.j,p,n).slice(1),inferred:data[best.j*48+11]===0};
+}
