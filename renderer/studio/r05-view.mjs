@@ -988,17 +988,21 @@ async function marsGpuChecked(device,action){
 }
 export async function createMarsMicroGpu(canvas,fit,onLoss){
   if(!marsMicroEligible(fit.shapes))throw Error("E_MARS_MICRO_PROFILE");
+  return createGalleryGpu(canvas,marsMicroGpuShader,marsGpuCamera,onLoss);
+}
+// Common Canvas session; the model-specific inputs are shader and camera.
+async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2){
   const {width,height}=canvas;
-  marsGpuCamera({yaw:0,pitch:0,zoom:1,width,height});
+  cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
   const device=await adapter.requestDevice();
-  let context,texture,uniform,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
+  let context,texture,uniform,modelBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
   device.addEventListener("uncapturederror",event=>{uncaptured=event.error?.message??"unknown GPU error"});
   function gpuError(error){return (error?.message??String(error))+(lossDetail?" · "+lossDetail:"")+(uncaptured?" · "+uncaptured:"")}
   function dispose(){
     if(closed)return;closed=true;
-    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}
+    try{texture?.destroy()}finally{try{uniform?.destroy()}finally{try{modelBuffer?.destroy()}finally{try{if(configured)context?.unconfigure()}finally{if(!lost)device.destroy()}}}}
   }
   void device.lost.then(info=>{
     if(closed)return;
@@ -1011,7 +1015,7 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
     context=canvas.getContext("webgpu");const format=api.getPreferredCanvasFormat();
     if(!context)throw Error("E_MARS_GPU_CONTEXT");
     stage="shader";
-    const module=device.createShaderModule({code:marsMicroGpuShader}),report=await module.getCompilationInfo();
+    const module=device.createShaderModule({code:shader}),report=await module.getCompilationInfo();
     const errors=report.messages.filter(m=>m.type==="error");
     if(errors.length)throw Error(errors.map(m=>m.lineNum+": "+m.message).join("\n"));
     // Same auto layout as the successful diagnostic frame entry. No unused
@@ -1028,8 +1032,14 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
       texture=device.createTexture({size:[width,height],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.TEXTURE_BINDING});
       context.configure({device,format,alphaMode:"opaque"});configured=true;
       const view=texture.createView();
-      return {input:device.createBindGroup({layout:compute.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}]}),
-        display:device.createBindGroup({layout:present.getBindGroupLayout(0),entries:[{binding:2,resource:view}]})};
+      let modelInput=null;
+      if(packetData){
+        modelBuffer=device.createBuffer({size:packetData.byteLength,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+        device.queue.writeBuffer(modelBuffer,0,packetData);
+        modelInput=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:modelBuffer}}]});
+      }
+      return {modelInput,input:device.createBindGroup({layout:compute.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}]}),
+        display:device.createBindGroup({layout:present.getBindGroupLayout(0),entries:[{binding:displayBinding,resource:view}]})};
     });
     if(closed||lost)throw Error("E_MARS_GPU_LOST");
     ready=true;stage="idle";
@@ -1037,13 +1047,13 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
       dispose,async render(camera){
         if(closed||lost)throw Error(gpuError("E_MARS_GPU_LOST"));
         if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
-        const params=marsGpuCamera({...camera,width,height}),start=performance.now();busy=true;
+        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;
         try{
           stage="encode";
           await marsGpuChecked(device,async()=>{
             device.queue.writeBuffer(uniform,0,params);
             const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
-            pass.setPipeline(compute);pass.setBindGroup(1,resources.input);
+            pass.setPipeline(compute);if(resources.modelInput)pass.setBindGroup(0,resources.modelInput);pass.setBindGroup(1,resources.input);
             pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
             stage="canvas-texture";
             const render=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
@@ -1690,3 +1700,57 @@ fn sampleRay(@builtin(global_invocation_id) id:vec3u){
   results[3u*id.x]=hit.summary;results[3u*id.x+1u]=hit.normal;results[3u*id.x+2u]=hit.color;
 }
 `;
+
+// A5c: direct analytic frame, same ray kernel as the diagnostic entry.
+// A production frame has neither ray/result buffers nor texture COPY_SRC.
+export const analyticFrameShader=analyticRayShader+`
+struct FrameCamera { origin:vec4f, stepX:vec4f, stepY:vec4f, direction:vec4f }
+@group(1) @binding(0) var<uniform> camera:FrameCamera;
+@group(1) @binding(1) var frameImage:texture_storage_2d<rgba8unorm,write>;
+@compute @workgroup_size(8,8)
+fn frame(@builtin(global_invocation_id) id:vec3u){
+  if(any(id.xy>=textureDimensions(frameImage))){return;}
+  let o=camera.origin.xyz+f32(id.x)*camera.stepX.xyz+f32(id.y)*camera.stepY.xyz;
+  let v=tracePacketRay(o,camera.direction.xyz);
+  var color=vec3f(18,27,40);
+  if(v.summary.x==1.0){color=v.color.xyz;}
+  else if(v.summary.x==2.0){color=vec3f(212,156,79);}
+  textureStore(frameImage,vec2i(id.xy),vec4f(color/255.0,1.0));
+}
+@group(0) @binding(3) var displayImage:texture_2d<f32>;
+@vertex fn displayVertex(@builtin(vertex_index) i:u32)->@builtin(position) vec4f{
+  let p=array<vec2f,3>(vec2f(-1,-1),vec2f(3,-1),vec2f(-1,3));
+  return vec4f(p[i],0,1);
+}
+@fragment fn displayFragment(@builtin(position) p:vec4f)->@location(0) vec4f{
+  return textureLoad(displayImage,vec2i(p.xy),0);
+}
+`;
+export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,height}){
+  const data=packet?.data;
+  if(!(data instanceof Float32Array)||!data.length||data.length%analyticPartFloats||
+    ![yaw,pitch,zoom,...pan].every(Number.isFinite)||Math.abs(yaw)>1e6||Math.abs(pitch)>1.5||
+    zoom<.3||zoom>100||pan.length!==3||pan.some(v=>Math.abs(v)>64)||
+    ![width,height].every(x=>Number.isInteger(x)&&x>=1&&x<=2048)||width/height>4||height/width>4)
+    throw Error("E_ANALYTIC_GPU_CAMERA");
+  const shapes=[];
+  for(let k=0;k<data.length;k+=analyticPartFloats){
+    const center=Array.from(data.subarray(k,k+3)),half=Array.from(data.subarray(k+4,k+7));
+    if(!center.every(x=>Number.isFinite(x)&&Math.abs(x)<=64)||
+      !half.every(x=>Number.isFinite(x)&&x>=.25&&x<=64)||![1,2,3].includes(data[k+3]))
+      throw Error("E_ANALYTIC_GPU_CAMERA");
+    shapes.push({kind:"box",center,half});
+  }
+  // The conservative sphere AABB uses its full radius, exactly as surfaceCamera.
+  const camera=surfaceCamera({shapes},yaw,pitch,zoom,width,height,pan);
+  const a=camera(0,0),x=camera(1,0),y=camera(0,1);
+  const dx=x.o.map((v,i)=>v-a.o[i]),dy=y.o.map((v,i)=>v-a.o[i]);
+  for(const px of [0,width-1])for(const py of [0,height-1])
+    if(camera(px,py).o.some(v=>Math.abs(v)>511.99))throw Error("E_ANALYTIC_GPU_CAMERA_DOMAIN");
+  return new Float32Array([...a.o,0,...dx,0,...dy,0,...a.d,0]);
+}
+export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
+  // Freeze the model snapshot for this GPU session.
+  const snapshot={data:packet.data.slice()};
+  return createGalleryGpu(canvas,analyticFrameShader,camera=>analyticGpuCamera(snapshot,camera),onLoss,snapshot.data,3);
+}

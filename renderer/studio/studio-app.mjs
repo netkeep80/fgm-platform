@@ -1,6 +1,6 @@
 // R02/R03/R04/R05/R06/C05 execute in pinned WASM.
 import { syntheticFixture } from "./synthetic.mjs";
-import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage, paintMarsMicro, createMarsMicroGpu, seatResearchRevision, seatResearchFit, paintSeatResearch } from "./r05-view.mjs";
+import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage, paintMarsMicro, createMarsMicroGpu, seatResearchRevision, seatResearchFit, paintSeatResearch, buildSeatResearchBundle, compileSeatAnalyticPacket, createAnalyticGalleryGpu } from "./r05-view.mjs";
 import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker, verifyCatalogThumbnails, paintCatalogSprite } from "./ufo-catalog.mjs";
 const CORE = "ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const MAX = 4 * 1024 * 1024, CHUNK = 16384;
@@ -2692,6 +2692,7 @@ u6Node("project-apply").addEventListener("click",()=>{
   let gpu=null,gpuBusy=false,gpuGeneration=0,gpuFailure="";
   const backend=$("gallery-backend"),renderInfo=$("gallery-render-info");
   const autoGpu=()=>backend.value==="auto"&&!gpuFailure;
+  const gpuMode=()=>mode==="micro"||(entry?.research&&mode==="3d");
   const experimentNote="Экспериментальная геометрия и цвет. Сравнение и экспорт относятся к R1.";
   const galleryEntries=[...publishedPrototypes,{label:"U_WALL02 №27–30 — сидение",revisionLabel:"A4b · автономная поверхность",prototype:{revision:seatResearchRevision},research:true}];
   for(const item of galleryEntries)select.add(new Option(item.label+" · "+item.revisionLabel,item.prototype.revision));
@@ -2701,52 +2702,57 @@ u6Node("project-apply").addEventListener("click",()=>{
   function gpuFallback(reason){
     gpuFailure=reason;stopGpu();gpuCanvas.removeAttribute("aria-busy");gpuCanvas.dataset.state="ERROR";
     gpuCanvas.dataset.error=reason;renderInfo.textContent="CPU · причина: "+reason;
-    if(mode==="micro"&&backend.value==="auto"&&!$("model-gallery").hidden)schedule();
+    if(gpuMode()&&backend.value==="auto"&&!$("model-gallery").hidden)schedule();
   }
   async function drawGpu(token,detail,cancelled){
     if(gpuBusy)return;
-    gpuBusy=true;const generation=gpuGeneration;
+    gpuBusy=true;const generation=gpuGeneration,research=Boolean(entry.research);
+    const note=research?"A5c · автономная аналитическая поверхность; микродетали не восстановлены.":experimentNote;
     detail.hidden=false;$("gallery-export").disabled=true;
-    detail.textContent=experimentNote;
+    detail.textContent=note;
     renderInfo.textContent="WebGPU · вычисляется кадр";
     canvas.removeAttribute("aria-busy");
     gpuCanvas.setAttribute("aria-busy","true");gpuCanvas.dataset.state="RENDERING";
     try{
       if(!gpu){
-        const created=await createMarsMicroGpu(gpuCanvas,fit,reason=>{
+        const onLoss=reason=>{
           if(generation!==gpuGeneration)return;
           gpu=null;gpuFallback("устройство потеряно · "+reason);
-        });
-        if(generation!==gpuGeneration||mode!=="micro"||!autoGpu()||$("model-gallery").hidden){created.dispose();return;}
+        };
+        const created=research?await createAnalyticGalleryGpu(gpuCanvas,
+          await compileSeatAnalyticPacket(await buildSeatResearchBundle()),onLoss):
+          await createMarsMicroGpu(gpuCanvas,fit,onLoss);
+        if(generation!==gpuGeneration||!gpuMode()||!autoGpu()||$("model-gallery").hidden){created.dispose();return;}
         gpu=created;
       }
       if(cancelled())return;
-      gpuCanvas.hidden=false;canvas.hidden=true;
       const result=await gpu.render({yaw,pitch,zoom,pan});
       if(cancelled())return;
       gpuCanvas.hidden=false;canvas.hidden=true;
-      gpuCanvas.dataset.state="READY";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode="micro";gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.detail=String(result.levels);
+      gpuCanvas.dataset.state="READY";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode=mode;gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.revision=entry.prototype.revision;
+      if(research)delete gpuCanvas.dataset.detail;else gpuCanvas.dataset.detail=String(result.levels);
       gpuCanvas.dataset.zoom=String(zoom);gpuCanvas.dataset.uniformBytes=String(result.uniformBytes);
       gpuCanvas.dataset.ms=String(result.ms);gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
       $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";$("gallery-comparison-labels").hidden=true;
       const adapter=gpu.adapter;
-      detail.textContent=experimentNote+" Янтарный цвет — неопределённость.";
+      detail.textContent=note+" Янтарный цвет — неопределённость."+(research?" Серый — ненаблюдаемая ножка.":"");
       renderInfo.textContent="WebGPU · "+(adapter.fallback?"программный адаптер":(adapter.vendor||"адаптер"))+
-        " · уровень "+result.levels+"/3 · "+result.ms.toFixed(1)+" мс";
+        (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.ms.toFixed(1)+" мс";
+      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:seatResearchRevision,backend:"webgpu",frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
     }catch(error){
       if(!cancelled()){
         gpuFallback(error.message);
       }
     }finally{
       gpuCanvas.removeAttribute("aria-busy");gpuBusy=false;
-      if(token!==frameEpoch&&mode==="micro"&&autoGpu()&&!$("model-gallery").hidden)queueDraw();
+      if(token!==frameEpoch&&gpuMode()&&autoGpu()&&!$("model-gallery").hidden)queueDraw();
     }
   }
   async function draw(){
     queued=false;if($("model-gallery").hidden||!fit)return;
     const token=frameEpoch,detail=$("gallery-detail"),micro=mode==="micro";
     const cancelled=()=>token!==frameEpoch||$("model-gallery").hidden;
-    if(micro&&autoGpu()){await drawGpu(token,detail,cancelled);return;}
+    if(gpuMode()&&autoGpu()){await drawGpu(token,detail,cancelled);return;}
     showCpu();detail.hidden=!micro;$("gallery-export").disabled=!model||micro;
     if(micro){
       detail.textContent=(gpuFailure?"GPU недоступен — используется CPU. ":"")+experimentNote;
@@ -2768,8 +2774,8 @@ u6Node("project-apply").addEventListener("click",()=>{
       if(entry.research){
         const counts=paintSeatResearch(ctx,yaw,pitch,zoom,pan);
         canvas.dataset.backend="cpu";detail.hidden=false;
-        detail.textContent="A4b · автономная окраска; серый — ненаблюдаемая ножка, янтарный — неопределённость. Микродетали не восстановлены.";
-        renderInfo.textContent="CPU · исследовательская модель";
+        detail.textContent=(gpuFailure?"GPU недоступен — используется CPU. ":"")+"A4b · автономная окраска; серый — ненаблюдаемая ножка, янтарный — неопределённость. Микродетали не восстановлены.";
+        renderInfo.textContent="CPU · исследовательская модель"+(gpuFailure?" · причина: "+gpuFailure:"");
         $("gallery-metrics").textContent=JSON.stringify({revision:seatResearchRevision,...counts},null,2);
       }else if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
       else paintObservedOptical(ctx,mode==="origin"?image:null,fit,yaw,pitch,zoom,mode==="origin",pan);
@@ -2789,7 +2795,7 @@ u6Node("project-apply").addEventListener("click",()=>{
     $("gallery-export").disabled=true;
     status.dataset.state=entry.research?"AUTONOMOUS":"GEOMETRY";
     status.textContent=entry.research?"A4b · самостоятельная цветная гипотеза · оригинал не требуется":"Геометрическая гипотеза R1 · поверхность не восстановлена";
-    gpuFailure="";stopGpu();resetView();
+    gpuFailure="";stopGpu();gpuCanvas.dataset.state="PENDING";delete gpuCanvas.dataset.error;resetView();
   }
   function cancel(){epoch++;controller?.abort();worker?.terminate();controller=null;worker=null}
   async function bind(){
@@ -2836,7 +2842,7 @@ u6Node("project-apply").addEventListener("click",()=>{
   }
   function choose(){entry=galleryEntries.find(p=>p.prototype.revision===select.value)||galleryEntries[0];if(!entry)return;
     files.disabled=Boolean(entry.research);
-    select.value=entry.prototype.revision;rev.textContent=entry.revisionLabel+" · "+entry.prototype.revision;$("gallery-micro").disabled=entry.prototype.revision!=="mars27_r1";$("gallery-render-options").hidden=entry.prototype.revision!=="mars27_r1";void bind()}
+    select.value=entry.prototype.revision;rev.textContent=entry.revisionLabel+" · "+entry.prototype.revision;$("gallery-micro").disabled=entry.prototype.revision!=="mars27_r1";$("gallery-render-options").hidden=!entry.research&&entry.prototype.revision!=="mars27_r1";void bind()}
   function route(){const on=location.hash==="#models";document.body.dataset.gallery=String(on);$("model-gallery").hidden=!on;if(on){if(!entry)choose();else schedule()}else{frameEpoch++;stopGpu();canvas.removeAttribute("aria-busy")}}
   select.addEventListener("change",choose);files.addEventListener("change",()=>{folder=files.files.length?[...files.files]:null;void bind()});
   $("gallery-3d").addEventListener("click",()=>{mode="3d";schedule()});
@@ -2849,7 +2855,8 @@ u6Node("project-apply").addEventListener("click",()=>{
   backend.addEventListener("change",()=>{
     gpuFailure="";
     if(backend.value==="cpu")stopGpu();
-    if(mode==="micro")schedule();
+    else {gpuCanvas.dataset.state="PENDING";delete gpuCanvas.dataset.error;}
+    if(gpuMode())schedule();
   });
   $("gallery-compare").addEventListener("click",()=>{if(image){mode="compare";schedule()}});
   $("gallery-origin").addEventListener("click",()=>{if(image){mode="origin";schedule()}});

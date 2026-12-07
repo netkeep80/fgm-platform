@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -534,4 +534,23 @@ test("A5b.1 parameterized first-hit reference against original regular rays and 
   }
   assert.ok(regular>1000&&misses>1000&&certified>1000);
   console.log("STUDIO_A5B1_ANALYTIC_RAY_PASS",JSON.stringify({regular,misses,uncertain,certified,maxDepth,maxColor}));
+});
+test("A5c packet camera preserves orthographic rays and navigation",async()=>{
+  const packet=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
+  let checked=0,maxOrigin=0,maxDirection=0;
+  for(const zoom of [.3,1,4,100])for(const yaw of [0,.5,1.7,3.8])for(const pitch of [-1.4,0,.43,1.4]){
+    const width=280,height=210,pan=[7,-3,2],params=analyticGpuCamera(packet,{yaw,pitch,zoom,pan,width,height});
+    assert.equal(params.byteLength,64);
+    const cam=surfaceCamera(seatResearchFit(),yaw,pitch,zoom,width,height,pan);
+    for(const [x,y] of [[0,0],[279,209],[139,104],[17,93]]){
+      const a=cam(x,y),f=Math.fround,o=[0,1,2].map(i=>f(f(params[i]+f(x*params[4+i]))+f(y*params[8+i])));
+      for(let i=0;i<3;i++){maxOrigin=Math.max(maxOrigin,Math.abs(a.o[i]-o[i]));maxDirection=Math.max(maxDirection,Math.abs(a.d[i]-params[12+i]));assert.ok(Math.abs(a.o[i]-o[i])<.0001);assert.ok(Math.abs(a.d[i]-params[12+i])<1e-7);}
+      checked++;
+    }
+  }
+  assert.throws(()=>analyticGpuCamera(packet,{yaw:0,pitch:0,zoom:0,width:280,height:210}),/E_ANALYTIC_GPU_CAMERA/);
+  const altered={data:packet.data.slice()};for(let k=0;k<altered.data.length;k+=48)altered.data[k]+=5;
+  const p={yaw:.4,pitch:.6,zoom:1,width:280,height:210},before=analyticGpuCamera(packet,p),after=analyticGpuCamera(altered,p);
+  assert.ok(Math.abs(after[0]-before[0]-5)<1e-5);assert.deepEqual(after.slice(4),before.slice(4));
+  console.log("STUDIO_A5C_PACKET_CAMERA_PASS",JSON.stringify({checked,maxOrigin,maxDirection}));
 });
