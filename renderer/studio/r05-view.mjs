@@ -1134,3 +1134,107 @@ export async function agentPrototypePackage(fit,visualSha,loftSha){
 
 // Published review catalog: geometry only; never original pixel or palette data.
 export const publishedPrototypes = [{"label":"U_WALL02 №27 — технологическая конструкция","revisionLabel":"R1 · на визуальной приёмке","map":"MARS07","tile":[6,4,0],"datasets":["BLANKS","MARS","U_WALL02"],"tabBits":16,"frameSlot":0,"prototype":{"schema":"fgm-agent-prototype/1","revision":"mars27_r1","source":{"dataset_label":"U_WALL02","local_index":27,"part":"object","frame_id":37,"palette_index":4,"p_level":0,"input_sha256":{"loft":"b9a9976e936b0a4a530a3cff2d5faa306d51d41e4039baf2a8a66e02318277c3","selected_mcd":"08c569a6cd4dd67c05575f8572c8160067f9d63bd760be6d7fe510c103906bfa","pck":"ea54f2951c0d85cfe127082bee013f46f80f6096b24c88b1bfcf53973102ca32","tab":"73bf377320676d5ac1d3428e3431b4c58567a476baf5d602359b5dab897e52de","palette":"0192fac0eea7276075693080497e04be2bb2396892001a3f3532d6651714fba8"}},"shapes":[{"kind":"sphere","center":[12.1875,12.0625,1],"radius":6.75,"clip":1,"id":"lower_plate"},{"kind":"sphere","center":[12.375,11.875,6.875],"radius":6.75,"clip":2.75,"id":"upper_plate"},{"kind":"box","center":[6.5,10.75,12.875],"half":[0.75,4.25,8.75],"id":"upright"},{"kind":"box","center":[12.3125,12,3.0625],"half":[1.25,1.25,1.3125],"id":"stem"}]}}];
+
+/* A4c: автономная исследовательская ревизия A4b (Issue #54).
+ * Derived geometry and 63 fitted RGB coefficients only, no source pixels.
+ * Numerical preview, NOT certified FGM evaluator or a new package format.
+ */
+const seatResearchProfile={"format":"fgm-seat-research/1","revision":"mars27_curved_a4b","geometry":[{"id":"lower_plate","kind":"sphere","center":[12.1875,11.6875,0.875],"radius":6.75,"clip":1},{"id":"stem","kind":"box","center":[12.3125,12,3.0625],"half":[1.25,1.25,1.3125]},{"id":"upper_plate","kind":"sphere","center":[12.125,11.875,6.75],"radius":6.75,"clip":2.625},{"id":"upright","kind":"sector","center":[11,12,13.75],"half":[5.75,5.75,8.5],"ratio":0.65,"angle":52.5}],"appearance":{"algorithm":"affine_local_normal_rgb","version":1,"features":["1","qx","qy","qz","nx","ny","nz"],"coefficients":{"lower_plate":[[34.640068,65.643724,124.944549],[-3.731475,-4.529274,-4.321151],[-0.047269,-0.667765,-0.403983],[-20.183499,-34.864738,-30.029518],[-3.173653,-1.849982,-2.096515],[0.087312,0.410028,0.280825],[5.441252,-1.98617,0.318426]],"stem":null,"upper_plate":[[67.798061,103.720193,157.447579],[-2.237817,-2.402862,-1.818179],[1.59745,1.80621,1.164704],[160.612561,183.375523,162.083846],[-3.928332,-4.205838,-3.452718],[-2.654973,-3.038665,-2.304749],[-21.816412,-26.041661,-23.209234]],"upright":[[121.93383,161.025334,198.832476],[40.516916,44.503209,28.38731],[3.059591,3.588163,2.968797],[22.499037,27.457806,24.536826],[-6.336998,-7.745617,-5.889794],[-2.065882,-2.131057,-1.505675],[30.73618,30.639056,20.93235]]},"unobserved":["stem"],"unobserved_policy":"explicit_neutral_preview","rgb_range":[0,255]},"observations":{"records":[27,28,29,30],"quarter_turns":[0,1,3,2],"pivot":[11.75,11.8125]}};
+export const seatResearchRevision=seatResearchProfile.revision;
+export function seatResearchFit(){return {shapes:JSON.parse(JSON.stringify(seatResearchProfile.geometry))}}
+const seatEps=1e-8,seatDot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
+const seatAdd=(a,b,t)=>a.map((x,i)=>x+t*b[i]),seatSub=(a,b)=>a.map((x,i)=>x-b[i]);
+const seatUnit=a=>{const h=Math.hypot(...a);return h?a.map(x=>x/h):[0,0,0]};
+const seatGeometry=seatResearchProfile.geometry.map(s=>{
+  const planes=[];
+  const face=(n,h)=>planes.push([n,h+seatDot(n,s.center)]);
+  if(s.kind==="box")for(let i=0;i<3;i++)for(const k of [-1,1]){
+    const n=[0,0,0];n[i]=k;face(n,s.half[i]);
+  }
+  else{
+    for(const k of [-1,1])face([0,0,k],s.kind==="sphere"?s.clip:s.half[2]);
+    if(s.kind==="sector"){
+      const a=s.angle*Math.PI/180;
+      for(const k of [-1,1])face([Math.sin(a)/s.half[0],k*Math.cos(a)/s.half[1],0],0);
+    }
+  }
+  return {...s,planes,scale:s.kind==="sphere"?[1,1,1]:s.half};
+});
+function seatQuad(o,d,s,r,dim){
+  const q=seatSub(o,s.center),u=q.map((x,i)=>x/s.scale[i]).slice(0,dim),v=d.map((x,i)=>x/s.scale[i]).slice(0,dim);
+  const A=seatDot(v,v),B=seatDot(u,v),C=seatDot(u,u)-r*r;
+  if(A===0)return Math.abs(C)<=seatEps?{tangent:true}:C<0?{l:-Infinity,h:Infinity}:null;
+  const disc=B*B-A*C;
+  if(disc<=seatEps)return disc>=-seatEps?{tangent:true}:null;
+  const root=Math.sqrt(disc),l=(-B-root)/A,h=(-B+root)/A;
+  const n=t=>seatUnit(seatAdd(q,d,t).map((x,i)=>i<dim?x/(s.scale[i]**2):0));
+  return {l,h,nl:n(l),nh:n(h)};
+}
+function seatClip(I,o,d,n,h){
+  if(!I||I.tangent)return I;
+  const den=seatDot(n,d),num=h-seatDot(n,o);
+  if(Math.abs(den)<seatEps)return num>seatEps?I:num< -seatEps?null:{tangent:true};
+  const t=num/den;
+  if(den<0){
+    if(t>I.l+seatEps){I.l=t;I.nl=seatUnit(n);I.tl=false}
+    else if(Math.abs(t-I.l)<=seatEps)I.tl=true;
+  }else{
+    if(t<I.h-seatEps){I.h=t;I.nh=seatUnit(n);I.th=false}
+    else if(Math.abs(t-I.h)<=seatEps)I.th=true;
+  }
+  return I.l<I.h-seatEps?I:Math.abs(I.l-I.h)<=seatEps?{tangent:true}:null;
+}
+// Fixed research profile; external rays only. Uncertainty is displayed,
+// not converted into material or into a claim of certified intersection.
+export function seatResearchRay(o,d){
+  if(o?.length!==3||d?.length!==3||![...o,...d].every(x=>Number.isFinite(x)&&Math.abs(x)<=512)||Math.hypot(...d)<1e-6)return {status:"UNRESOLVED"};
+  let best=null,tie=false;
+  for(let j=0;j<seatGeometry.length;j++){
+    const s=seatGeometry[j];
+    let I=s.kind==="box"?{l:-Infinity,h:Infinity}:seatQuad(o,d,s,s.kind==="sphere"?s.radius:1,s.kind==="sphere"?3:2);
+    // A ray wholly in the inner radial void cannot meet the sector, even
+    // when it is on one of the angular clipping planes (vertical axis).
+    const J=s.kind==="sector"?seatQuad(o,d,s,s.ratio,2):null;
+    if(J?.l===-Infinity&&J.h===Infinity)continue;
+    for(const [n,b] of s.planes)I=seatClip(I,o,d,n,b);
+    if(I?.tangent)return {status:"UNRESOLVED"};
+    if(!I)continue;
+    if(s.kind==="sector"){
+      if(J?.tangent)return {status:"UNRESOLVED"};
+      if(J&&J.l<I.h&&J.h>I.l){
+        if(I.l<J.l-seatEps)I.h=J.l;
+        else if(J.h<I.h-seatEps){I.l=J.h;I.nl=J.nh.map(x=>-x);I.tl=J.th}
+        else continue;
+      }
+    }
+    if(I.h<=0)continue;
+    if(!best||I.l<best.l-seatEps){best={...I,j};tie=false}
+    else if(Math.abs(I.l-best.l)<=seatEps)tie=true;
+  }
+  if(!best)return {status:"MISS"};
+  if(tie||best.tl||best.l<=0||!best.nl||!Number.isFinite(best.l))return {status:"UNRESOLVED"};
+  const s=seatGeometry[best.j],p=seatAdd(o,d,best.l),n=best.nl;
+  const q=seatSub(p,s.center).map((x,i)=>x/(s.kind==="sphere"?s.radius:s.half[i]));
+  const c=seatResearchProfile.appearance.coefficients[s.id],f=[1,...q,...n];
+  const rgb=c?[0,1,2].map(k=>Math.max(0,Math.min(255,f.reduce((v,x,i)=>v+x*c[i][k],0)))):[125,130,138];
+  return {status:"HIT",owner:s.id,t:best.l,n,rgb,inferred:c===null};
+}
+export function renderSeatResearch(yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
+  if(!Number.isInteger(w)||!Number.isInteger(h)||w<1||h<1||w>840||h>630||
+    ![yaw,pitch,zoom,...pan].every(Number.isFinite)||zoom<.3||zoom>100)throw Error("E_SEAT_RESEARCH_VIEW");
+  const camera=surfaceCamera({shapes:seatGeometry},yaw,pitch,zoom,w,h,pan);
+  const data=new Uint8ClampedArray(w*h*4),counts={HIT:0,MISS:0,UNRESOLVED:0,unobserved_stem:0};
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const {o,d}=camera(x,y),hit=seatResearchRay(o,d);
+    counts[hit.status]++;if(hit.inferred)counts.unobserved_stem++;
+    data.set([...(hit.rgb??(hit.status==="MISS"?[18,27,40]:[212,156,79])),255],4*(y*w+x));
+  }
+  return {data,counts,width:w,height:h};
+}
+export function paintSeatResearch(ctx,yaw,pitch,zoom,pan){
+  const f=renderSeatResearch(yaw,pitch,zoom,280,210,pan);
+  const raster=document.createElement("canvas");raster.width=f.width;raster.height=f.height;
+  const rc=raster.getContext("2d"),im=rc.createImageData(f.width,f.height);im.data.set(f.data);rc.putImageData(im,0,0);
+  ctx.imageSmoothingEnabled=false;ctx.drawImage(raster,0,0,ctx.canvas.width,ctx.canvas.height);
+  return f.counts;
+}

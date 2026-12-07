@@ -1,6 +1,6 @@
 // R02/R03/R04/R05/R06/C05 execute in pinned WASM.
 import { syntheticFixture } from "./synthetic.mjs";
-import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage, paintMarsMicro, createMarsMicroGpu } from "./r05-view.mjs";
+import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage, paintMarsMicro, createMarsMicroGpu, seatResearchRevision, seatResearchFit, paintSeatResearch } from "./r05-view.mjs";
 import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker, verifyCatalogThumbnails, paintCatalogSprite } from "./ufo-catalog.mjs";
 const CORE = "ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const MAX = 4 * 1024 * 1024, CHUNK = 16384;
@@ -2693,7 +2693,8 @@ u6Node("project-apply").addEventListener("click",()=>{
   const backend=$("gallery-backend"),renderInfo=$("gallery-render-info");
   const autoGpu=()=>backend.value==="auto"&&!gpuFailure;
   const experimentNote="Экспериментальная геометрия и цвет. Сравнение и экспорт относятся к R1.";
-  for(const item of publishedPrototypes)select.add(new Option(item.label+" · "+item.revisionLabel,item.prototype.revision));
+  const galleryEntries=[...publishedPrototypes,{label:"U_WALL02 №27–30 — сидение",revisionLabel:"A4b · автономная поверхность",prototype:{revision:seatResearchRevision},research:true}];
+  for(const item of galleryEntries)select.add(new Option(item.label+" · "+item.revisionLabel,item.prototype.revision));
   function showCpu(){gpuCanvas.hidden=true;canvas.hidden=false}
   function stopGpu(){gpuGeneration++;gpu?.dispose();gpu=null;showCpu()}
   function queueDraw(){if(!queued){queued=true;requestAnimationFrame(draw)}}
@@ -2764,7 +2765,13 @@ u6Node("project-apply").addEventListener("click",()=>{
       renderInfo.textContent="CPU · уровень "+result.levels+"/3 · неразрешённых лучей: "+(result.counts.UNRESOLVED??0)+(gpuFailure?" · причина: "+gpuFailure:"");
     }else{
       delete canvas.dataset.detail;delete canvas.dataset.microPixels;delete canvas.dataset.backend;renderInfo.textContent="Детализация не активна."
-      if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
+      if(entry.research){
+        const counts=paintSeatResearch(ctx,yaw,pitch,zoom,pan);
+        canvas.dataset.backend="cpu";detail.hidden=false;
+        detail.textContent="A4b · автономная окраска; серый — ненаблюдаемая ножка, янтарный — неопределённость. Микродетали не восстановлены.";
+        renderInfo.textContent="CPU · исследовательская модель";
+        $("gallery-metrics").textContent=JSON.stringify({revision:seatResearchRevision,...counts},null,2);
+      }else if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
       else paintObservedOptical(ctx,mode==="origin"?image:null,fit,yaw,pitch,zoom,mode==="origin",pan);
     }
     canvas.removeAttribute("aria-busy");
@@ -2776,16 +2783,17 @@ u6Node("project-apply").addEventListener("click",()=>{
   function schedule(){frameEpoch++;queueDraw()}
   function resetView(){yaw=Math.PI/4;pitch=Math.asin(1/Math.sqrt(3));zoom=1;pan=[0,0,0];mode="3d";schedule()}
   function neutral(){
-    image=null;comparison=null;model=null;fit={shapes:agentShapes(entry.prototype)};
+    image=null;comparison=null;model=null;fit=entry.research?seatResearchFit():{shapes:agentShapes(entry.prototype)};
     $("gallery-original").hidden=true;$("gallery-metrics").textContent="Оригинальные данные не загружены.";
     $("gallery-compare").disabled=true;$("gallery-origin").disabled=true;
     $("gallery-export").disabled=true;
-    status.dataset.state="GEOMETRY";status.textContent="Геометрическая гипотеза R1 · поверхность не восстановлена";
+    status.dataset.state=entry.research?"AUTONOMOUS":"GEOMETRY";
+    status.textContent=entry.research?"A4b · самостоятельная цветная гипотеза · оригинал не требуется":"Геометрическая гипотеза R1 · поверхность не восстановлена";
     gpuFailure="";stopGpu();resetView();
   }
   function cancel(){epoch++;controller?.abort();worker?.terminate();controller=null;worker=null}
   async function bind(){
-    cancel();neutral();if(!folder)return;
+    cancel();neutral();if(entry.research||!folder)return;
     const token=epoch,item=entry;controller=new AbortController();const signal=controller.signal;
     let localWorker=null;
     try{
@@ -2826,7 +2834,8 @@ u6Node("project-apply").addEventListener("click",()=>{
     }catch(error){if(token===epoch){neutral();status.dataset.state="ERROR";status.textContent="Оригинал не привязан: "+error.message+". 3D-форма доступна."}}
     finally{localWorker?.terminate();if(token===epoch){worker=null;controller=null}}
   }
-  function choose(){entry=publishedPrototypes.find(p=>p.prototype.revision===select.value)||publishedPrototypes[0];if(!entry)return;
+  function choose(){entry=galleryEntries.find(p=>p.prototype.revision===select.value)||galleryEntries[0];if(!entry)return;
+    files.disabled=Boolean(entry.research);
     select.value=entry.prototype.revision;rev.textContent=entry.revisionLabel+" · "+entry.prototype.revision;$("gallery-micro").disabled=entry.prototype.revision!=="mars27_r1";$("gallery-render-options").hidden=entry.prototype.revision!=="mars27_r1";void bind()}
   function route(){const on=location.hash==="#models";document.body.dataset.gallery=String(on);$("model-gallery").hidden=!on;if(on){if(!entry)choose();else schedule()}else{frameEpoch++;stopGpu();canvas.removeAttribute("aria-busy")}}
   select.addEventListener("change",choose);files.addEventListener("change",()=>{folder=files.files.length?[...files.files]:null;void bind()});
