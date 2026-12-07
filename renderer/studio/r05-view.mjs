@@ -1500,15 +1500,15 @@ function evaluateReliefGeometry(g,b,p,details=false,relief=null){
     delta+=r/2*(1-squares);value=f0+m*delta;
     gradient=good&&(m===1||baseGradient)?gr.map((v,i)=>m*v+(m===1?0:(1-m)*baseGradient[i])+delta*dm[i]):null;
   }
-  if(relief!==null&&m>0){
-    const h=reliefDisplacement(q,relief);
-    value-=m*h.value;
-    if(gradient)gradient=gradient.map((v,i)=>v-m*h.gradient[i]-h.value*dm[i]);
+  const noise=relief!==null&&(m>0||details)?reliefDisplacement(q,relief):null;
+  if(noise&&m>0){
+    value-=m*noise.value;
+    if(gradient)gradient=gradient.map((v,i)=>v-m*noise.gradient[i]-noise.value*dm[i]);
   }
   seatNeed(Number.isFinite(value),"E_ANALYTIC_RELIEF");
   const length=gradient?Math.hypot(...gradient):0;
   return {value,gradient,normal:length>1e-10&&Number.isFinite(length)?gradient.map(v=>v/length):null,
-    ...(details?{fs,gs,m,local:q}:{})};
+    ...(details?{fs,gs,m,local:q,noise}:{})};
 }
 export async function prepareAnalyticReliefResource(descriptor,text){
   const code="E_ANALYTIC_RELIEF";
@@ -1615,6 +1615,38 @@ export async function compileRoundedAnalyticPacket(text){
   seatNeed(typeof text==="string"&&encoder.encode(text).byteLength<=65536,"E_ANALYTIC_BUNDLE_SIZE");
   return compileAnalyticFields(text,"required");
 }
+export async function compileReliefAnalyticPacket(text){
+  seatNeed(typeof text==="string"&&encoder.encode(text).byteLength<=65536,"E_ANALYTIC_BUNDLE_SIZE");
+  return compileAnalyticFields(text,"relief");
+}
+// 12 words: float32 anchor xyz, unit, frequency, amplitude, decay; uint32
+// octave count and four uint32 seeds. Seed bits are never converted to f32.
+const reliefWords=12;
+function packRelief(h){
+  const words=new Uint32Array(reliefWords),floats=new Float32Array(words.buffer);
+  floats[3]=1;floats[4]=1;floats[6]=.25;
+  if(h!==null){
+    floats.set([...h.anchor,h.unit,h.frequency,h.amplitude,h.decay]);
+    words[7]=h.octaves;words.set(h.seeds,8);
+    seatNeed((h.amplitude===0||floats[5]>0)&&floats[6]>0,"E_ANALYTIC_SUBSET");
+  }
+  return words;
+}
+function unpackRelief(words,j){
+  seatNeed(words instanceof Uint32Array&&words.length%reliefWords===0&&Number.isInteger(j)&&j>=0&&j<words.length/reliefWords,"E_ANALYTIC_SUBSET");
+  const w=words.subarray(j*reliefWords,(j+1)*reliefWords);
+  const f=new Float32Array(w.buffer,w.byteOffset,7);
+  const [x,y,z,unit,frequency,amplitude,decay]=f,n=w[7];
+  seatNeed([x,y,z].every(v=>Number.isFinite(v)&&Math.abs(v)<=64)&&unit>=.25&&unit<=64&&frequency>=1&&frequency<=8&&
+    amplitude>=0&&amplitude<=.125&&decay>0&&decay<=.25&&n<=4&&w.subarray(8+n).every(v=>v===0),"E_ANALYTIC_SUBSET");
+  return {anchor:[x,y,z],unit,frequency,amplitude,decay,octaves:n,seeds:Array.from(w.subarray(8,8+n))};
+}
+function reliefBounds(h,dir){
+  let A=0,D=0,H=0,a=h.amplitude,f=h.frequency/h.unit;
+  const directional=3*dir.reduce((sum,v)=>sum+Math.abs(v),0);
+  for(const seed of h.seeds){A+=a;D+=directional*a*f;H+=30*a*f*f;a*=h.decay;f*=2;}
+  return {A,D,H};
+}
 async function compileAnalyticFields(text,roundedMode){
   const code="E_ANALYTIC_SUBSET",opened=await openSeatResearchBundle(text);
   const pkg=opened.package,appearance=opened.appearance,env=JSON.parse(text);
@@ -1622,7 +1654,7 @@ async function compileAnalyticFields(text,roundedMode){
   const bounded=v=>Number.isFinite(v)&&Math.abs(v)<=64;
   const positive=v=>Number.isFinite(v)&&v>=.25&&v<=64;
   const vec=(v,f)=>seatVector(v,f);
-  const ids=[],data=[],rounding=[],usedVolumes=new Set(),motif=appearance.version===2;let hasRounded=false;
+  const ids=[],data=[],rounding=[],reliefData=[],usedVolumes=new Set(),motif=appearance.version===2;let hasRounded=false,hasRelief=false;
   for(const c of pkg.model.contributions){
     fields(c,["id","material","priority","field"]);
     need(identifier(c.id)&&identifier(c.material)&&Number.isSafeInteger(c.priority));
@@ -1640,17 +1672,17 @@ async function compileAnalyticFields(text,roundedMode){
     const constant=(id,type,valid,parent)=>{
       const n=read(id,"constant",["type","value"],parent);need(n.type===type&&valid(n.value));return n.value;
     };
-    let kind,center,half,clip=0,ratio=0,sn=0,cs=0,round=[0,0,0,1,0,0,0,0];
+    let kind,center,half,clip=0,ratio=0,sn=0,cs=0,round=[0,0,0,1,0,0,0,0],relief=null;
     const root=nodes.get(p.root);need(root);
     if(root.op==="volume"){
       const v=read(p.root,"volume",["source"]);need(typeof v.source==="string"&&Object.hasOwn(pkg.model.volumes,v.source));
       usedVolumes.add(v.source);
       const d=pkg.model.volumes[v.source],s=JSON.parse(env.resources[d.sha256]);
       if(d.format==="analytic_relief_v1"){
-        need(roundedMode&&s.relief===null); // C1 field is not yet a ray packet.
+        need(roundedMode&&(s.relief===null||roundedMode==="relief"));
         const packed=reliefGeometry(s),g=packed.geometry;
         center=g.slice(0,3);kind=g[3];half=g.slice(4,7);[clip,ratio,sn,cs]=g.slice(7,11);
-        round=packed.rounding;hasRounded=true;
+        round=packed.rounding;hasRounded=true;relief=packed.relief;hasRelief||=relief!==null;
         // Narrower numerical renderer profile, not a new resource schema.
         need(round[0]===0||round[0]>=1/1024);
         need(kind!==2||Math.fround(clip)<Math.fround(half[0]));
@@ -1679,7 +1711,7 @@ async function compileAnalyticFields(text,roundedMode){
     need(used.size===nodes.size&&vec(center,bounded)&&vec(half,positive));
     const a=appearance.parts[c.id];
     need(vec(a.center,bounded)&&vec(a.scale,positive));
-    ids.push(c.id);rounding.push(...round);data.push(...center,kind,...half,clip,ratio,sn,cs,a.coefficients===null?0:1,
+    ids.push(c.id);rounding.push(...round);if(roundedMode==="relief")reliefData.push(...packRelief(relief));data.push(...center,kind,...half,clip,ratio,sn,cs,a.coefficients===null?0:1,
       ...a.center,0,...a.scale,0);
     const coeff=a.coefficients??[appearance.unobserved_rgb,...Array.from({length:6},()=>[0,0,0])];
     for(const rgb of coeff)data.push(...rgb,0);
@@ -1690,6 +1722,10 @@ async function compileAnalyticFields(text,roundedMode){
   }
   need(usedVolumes.size===Object.keys(pkg.model.volumes).length);
   const geometry={ids,model:opened.model,appearance:opened.appearanceSha256,data:new Float32Array(data),...(motif?{stride:analyticMotifPartFloats}:{})};
+  if(roundedMode==="relief"){
+    need(hasRelief);
+    return {rounded:{geometry,rounding:new Float32Array(rounding)},reliefData:new Uint32Array(reliefData)};
+  }
   if(!hasRounded){need(roundedMode!=="required");return geometry;}
   // Distinct packet shape prevents accidental use of the old trace kernel.
   return {geometry,rounding:new Float32Array(rounding)};
@@ -1700,6 +1736,14 @@ export function sampleRoundedAnalyticPacket(packet,part,p){
     base.data.length===base.ids.length*stride&&b instanceof Float32Array&&b.length===base.ids.length*8&&
     Number.isInteger(part)&&part>=0&&part<base.ids.length,"E_ANALYTIC_SUBSET");
   return evaluateReliefGeometry(base.data.subarray(part*stride,part*stride+12),b.subarray(part*8,part*8+8),p);
+}
+export function sampleReliefAnalyticPacket(packet,part,p){
+  const base=packet?.rounded?.geometry,stride=packetStride(base),b=packet?.rounded?.rounding,w=packet?.reliefData;
+  seatNeed(base?.data instanceof Float32Array&&validStride(stride)&&Array.isArray(base.ids)&&
+    base.data.length===base.ids.length*stride&&b instanceof Float32Array&&b.length===base.ids.length*8&&
+    w instanceof Uint32Array&&w.length===base.ids.length*reliefWords&&
+    Number.isInteger(part)&&part>=0&&part<base.ids.length,"E_ANALYTIC_SUBSET");
+  return evaluateReliefGeometry(base.data.subarray(part*stride,part*stride+12),b.subarray(part*8,part*8+8),p,false,unpackRelief(w,part));
 }
 // CPU diagnostic over the same f32 data; Core remains the geometry oracle.
 export function sampleAnalyticPacket(data,part,p,n,stride=analyticPartFloats){
@@ -1851,7 +1895,17 @@ export function traceAnalyticPacket(packet,o,d){
 
 // A8-B3a — bounded double precision numerical reference, not a certificate.
 // The packet contains the same constraints as B2. No display-side geometry.
-export function traceRoundedAnalyticPacket(packet,o,d,{budget=256}={}){
+export function traceRoundedAnalyticPacket(packet,o,d,options){
+  return traceDisplacedFields(packet,o,d,options,null);
+}
+export function traceReliefAnalyticPacket(packet,o,d,options){
+  const base=packet?.rounded?.geometry,w=packet?.reliefData;
+  if(!(w instanceof Uint32Array)||!Array.isArray(base?.ids)||w.length!==base.ids.length*reliefWords)return {status:"UNRESOLVED"};
+  let profiles;
+  try{profiles=base.ids.map((_,j)=>unpackRelief(w,j));}catch{return {status:"UNRESOLVED"};}
+  return traceDisplacedFields(packet.rounded,o,d,options,profiles);
+}
+function traceDisplacedFields(packet,o,d,{budget=256}={},profiles){
   const unknown=()=>({status:"UNRESOLVED"}),miss=()=>({status:"MISS"});
   const base=packet?.geometry,data=base?.data,ids=base?.ids,b=packet?.rounding,stride=packetStride(base);
   const vec=v=>seatVector(v,Number.isFinite),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
@@ -1872,7 +1926,9 @@ export function traceRoundedAnalyticPacket(packet,o,d,{budget=256}={}){
       g.slice(4,7).some(x=>x<.25||x>64)||r[0]<0||r[0]>.5||
       ![0,1].includes(r[1])||r[3]<=0||kind===2&&(g[7]<=0||g[7]>g[4]||g[4]!==g[5]||g[4]!==g[6])||
       kind===3&&(g[8]<=0||g[8]>=1))return finish(unknown());
-    const half=[g[4],g[5],kind===2?g[7]:g[6]],q=o.map((x,i)=>x-g[i]);
+    const relief=profiles?.[j]??null,{A,D,H}=relief?reliefBounds(relief,dir):{A:0,D:0,H:0};
+    const scale=kind===3?A/Math.min(g[4],g[5]):0;
+    const half=[g[4]+(kind===3?g[4]*scale:A),g[5]+(kind===3?g[5]*scale:A),(kind===2?g[7]:g[6])+A],q=o.map((x,i)=>x-g[i]);
     let lo=0,hi=2048;
     for(let i=0;i<3;i++){
       const h=half[i]+pad;
@@ -1883,18 +1939,18 @@ export function traceRoundedAnalyticPacket(packet,o,d,{budget=256}={}){
     if(lo>hi)continue;
     const k=Math.min(g[4],g[5]),L0=Math.max(1,kind===3?Math.hypot(k*g[9]/g[4],k*g[10]/g[5]):1)+1e-12;
     const maskNormal=Array.from(r.slice(4,7)),maskSlope=r[1]===0?0:dot(maskNormal,dir)/r[3];
-    const delta=r[0]/2, L=L0+delta*1.5*Math.abs(maskSlope);
-    candidates.push({j,g,r,kind,lo,hi,L0,L,maskSlope});
+    const delta=r[0]/2, L=L0+D+(delta+A)*1.5*Math.abs(maskSlope);
+    candidates.push({j,g,r,kind,lo,hi,L0,L,maskSlope,relief,A,D,H});
   }
-  if(b.every((x,i)=>i%8!==0||x===0))return finish(traceAnalyticPacket(base,o,d));
+  if(b.every((x,i)=>i%8!==0||x===0)&&(!profiles||profiles.every(h=>h.amplitude===0||h.octaves===0)))return finish(traceAnalyticPacket(base,o,d));
   candidates.sort((a,b)=>a.lo-b.lo||a.j-b.j);
   let best=null;
   function search(c){
-    const {g,r,kind,L,L0,maskSlope}=c;
+    const {g,r,kind,L,L0,maskSlope,relief,A:amplitude,D,H}=c;
     function evaluate(t){
       if(evaluations>=budget)return null;
       evaluations++;
-      try{return evaluateReliefGeometry(g,r,at(t),true);}catch{return null;}
+      try{return evaluateReliefGeometry(g,r,at(t),true,relief);}catch{return null;}
     }
     function threshold(f,w){
       const max=Math.max(...f),sorted=f.map(x=>x-max).sort((a,b)=>b-a);let sum=0,tau=0;
@@ -1930,6 +1986,14 @@ export function traceRoundedAnalyticPacket(packet,o,d,{budget=256}={}){
       const mix=m=>(1-m)*hardUpper+m*softUpper;
       let upper=Math.max(mix(mlo),mix(mhi));
       if(maskSlope>0&&mhi>0&&mlo<1)upper+=r[0]/2*1.5*maskSlope;
+      if(amplitude>0&&mhi>0){
+        // Noise is C1 across cell boundaries. Each cell has |H_ii|<=12,
+        // |H_ij|<=9, hence ||H||_2<=30. Directional slope may use the
+        // tighter of global bound and midpoint slope with Hessian margin.
+        const lower=Math.max(-D,dot(M.noise.gradient,dir)-H*h-guard);
+        upper+=Math.max(-mlo*lower,-mhi*lower);
+        if(mlo<1)upper+=Math.min(amplitude,Math.abs(M.noise.value)+D*h+guard)*1.5*Math.abs(maskSlope);
+      }
       const hardUsed=r[0]===0||mlo<1,softUsed=r[0]>0&&mhi>0;
       const active=new Set([...(hardUsed?hard:[]),...(softUsed?soft:[])]);
       const radial=kind===2?active.has(0):kind===3&&(active.has(0)||active.has(1));
