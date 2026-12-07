@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1222,4 +1222,31 @@ test("A8-C2a compiler preserves the exact seed words and resource field",async()
     checked++;
   }
   console.log("STUDIO_A8C2A_PACKET_PASS",JSON.stringify({checked,maxField,maxGradient,bytes:packet.reliefData.byteLength,seeds,modelBound:true,legacyReject:true}));
+});
+
+test("A8 shared gallery: deterministic derivation, exact portable field and camera",async()=>{
+  for(const source of [await buildSeatResearchBundle(),await buildCurrentSeatBundle()]){
+    const first=await deriveAnalyticReliefBundle(source),second=await deriveAnalyticReliefBundle(source);
+    assert.equal(first,second);
+    const opened=await openSeatResearchBundle(first),old=await openSeatResearchBundle(source);
+    assert.notEqual(opened.model,old.model);
+    assert.deepEqual(opened.package.model.contributions.map(c=>c.id),old.package.model.contributions.map(c=>c.id));
+    const {packet,fit}=await admitAnalyticBundle(first),restored=await readAnalyticBundleBytes(new TextEncoder().encode(first));
+    assert.deepEqual(restored.packet.reliefData,packet.reliefData);
+    assert.equal(packet.rounded.geometry.ids.length,4);
+    for(const [i,c] of opened.package.model.contributions.entries()){
+      const seed=await deriveReliefSeeds(opened.package.model.seed,c.id,4);
+      assert.deepEqual(Array.from(packet.reliefData.subarray(i*12+8,i*12+12)),seed);
+      assert.ok(fit.shapes[i].half.every((v,k)=>v>0&&v>=packet.rounded.geometry.data[i*(packet.rounded.geometry.stride??48)+4+k]));
+    }
+    const options={yaw:.71,pitch:.43,zoom:1,width:24,height:18};
+    const params=analyticGpuCamera(packet,options),ray=surfaceCamera(fit,.71,.43,1,24,18)(0,0);
+    assert.ok(ray.o.every((v,i)=>Math.abs(v-params[i])<1e-5));
+    const frame=renderAnalyticPacket(packet,.71,.43,1,24,18),repeat=renderAnalyticPacket(restored.packet,.71,.43,1,24,18);
+    assert.deepEqual(frame.data,repeat.data);
+    assert.equal(frame.counts.HIT+frame.counts.MISS+frame.counts.UNRESOLVED,432);
+    assert.ok(frame.counts.HIT>0&&frame.counts.MISS>0);
+    await assert.rejects(()=>deriveAnalyticReliefBundle(first),/E_ANALYTIC_RELIEF_DERIVE/);
+  }
+  assert.equal(await buildReliefSeatBundle(),await deriveAnalyticReliefBundle(await buildCurrentSeatBundle()));
 });
