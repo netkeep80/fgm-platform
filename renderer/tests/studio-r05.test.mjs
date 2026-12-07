@@ -1156,4 +1156,70 @@ test("A8-C2a bounded first hit with actual geometric displacement",async()=>{
   work.sort((a,b)=>a-b);assert.ok(work.at(-1)<=256);
   console.log("STUDIO_A8C2A_RELIEF_RAYS_PASS",JSON.stringify({checked,hits,misses,unresolved,displaced,seedChanged,expanded,protectedCount,maxError,maxNormal,
     p50:work[Math.floor(work.length*.5)],p95:work[Math.floor(work.length*.95)],maxWork:work.at(-1)}));
+  // Oblique, deterministic ray corpus, including elliptic sector and mask.
+  let state=0x5fa854;
+  const rand=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296};
+  const vector=()=>Array.from({length:3},()=>rand()*2-1);
+  const unit=v=>{const l=Math.hypot(...v);return v.map(x=>x/l)};
+  const before={checked,hits,misses,unresolved};
+  for(const p of [make([mask]),make([sphere]),make([part(3,[0,0,0],[2,3,1],[0,.5,Math.SQRT1_2,Math.SQRT1_2])]),
+    make([ring,part(1,[0,0,-1.7],[.8,.8,.5])])]){
+    for(let i=0;i<80;i++){
+      const o=unit(vector()).map(x=>x*5),target=vector().map(x=>x*2.7),d=unit(target.map((x,j)=>x-o[j]));
+      check(p,o,d);
+    }
+  }
+  assert.ok(hits-before.hits>60&&misses-before.misses>150&&unresolved-before.unresolved<40);
+  console.log("STUDIO_A8C2A_OBLIQUE_PASS",JSON.stringify({checked:checked-before.checked,hits:hits-before.hits,
+    misses:misses-before.misses,unresolved:unresolved-before.unresolved,maxError,maxNormal}));
+  // Invalid mixed-word packets cannot reach the noise kernel.
+  for(const mutate of [
+    q=>q.reliefData=q.reliefData.slice(1),
+    q=>q.reliefData=new Float32Array(q.reliefData),
+    q=>q.reliefData[7]=5,
+    q=>q.reliefData[7]=3,
+    q=>new Float32Array(q.reliefData.buffer)[3]=0
+  ]){
+    const q={rounded:p.rounded,reliefData:p.reliefData.slice()};mutate(q);
+    assert.equal(trace(q,[3,0,0],[-1,0,0]).status,"UNRESOLVED");
+  }
+});
+
+test("A8-C2a compiler preserves the exact seed words and resource field",async()=>{
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const source=await buildCurrentSeatBundle(),env=JSON.parse(source),pkg=JSON.parse(env.package),app=JSON.parse(env.appearance);
+  pkg.generation.resources={parent:hash(source)};pkg.model.seed=deriveSeed(pkg,"model");
+  const seeds=await deriveReliefSeeds(pkg.model.seed,"stem",4);
+  const resource={primitive:{kind:"box",center:[12.3125,12,3.0625],half:[1.25,1.25,1.3125]},
+    rounding:{width:.125},mask:{kind:"all"},feature_min:2.5,
+    relief:{anchor:[.125,-.375,.5],unit:1,frequency:3,amplitude:.04,decay:.25,octaves:4,seeds}};
+  const raw=canonical(resource),digest=hash(raw);pkg.model.volumes.relief={format:"analytic_relief_v1",sha256:digest};
+  env.resources[digest]=raw;
+  const stem=pkg.model.contributions.find(c=>c.id==="stem");
+  stem.field.program={version:"fgm-0",nodes:[{id:"body",op:"volume",source:"relief"}],root:"body"};
+  app.model=identifyPackage(pkg).model;env.package=serializePackage(pkg).toString("utf8");
+  env.appearance=canonical(app);env.appearance_sha256=hash(env.appearance);
+  const bundle=canonical(env),packet=await compileReliefAnalyticPacket(bundle),opened=await openSeatResearchBundle(bundle);
+  assert.equal(packet.rounded.geometry.model,opened.model);assert.equal(packet.rounded.geometry.appearance,opened.appearanceSha256);
+  const ids=packet.rounded.geometry.ids,index=ids.indexOf("stem");
+  assert.equal(packet.reliefData.byteLength,ids.length*48);
+  assert.equal(packet.reliefData[index*12+7],4);
+  assert.deepEqual(Array.from(packet.reliefData.subarray(index*12+8,index*12+12)),seeds);
+  assert.ok(seeds.some(x=>Math.fround(x)!==x));
+  assert.equal(packet.geometry,undefined);
+  await assert.rejects(()=>compileRoundedAnalyticPacket(bundle),/E_ANALYTIC_SUBSET/);
+  await assert.rejects(()=>admitAnalyticBundle(bundle),/E_ANALYTIC_SUBSET/);
+  await assert.rejects(()=>compileReliefAnalyticPacket(source),/E_ANALYTIC_SUBSET/);
+  const exact=await prepareAnalyticReliefResource(pkg.model.volumes.relief,raw);
+  let maxField=0,maxGradient=0,checked=0;
+  for(let i=0;i<12;i++)for(let j=0;j<12;j++)for(let k=0;k<8;k++){
+    const p=[12.3125+(i-5.31)*.27,12+(j-5.17)*.24,3.0625+(k-3.23)*.3],
+      a=exact(p),b=sampleReliefAnalyticPacket(packet,index,p);
+    const e=Math.abs(a.value-b.value);assert.ok(e<1e-7);maxField=Math.max(maxField,e);
+    if(a.gradient&&b.gradient){const e=Math.hypot(...a.gradient.map((v,i)=>v-b.gradient[i]));assert.ok(e<1e-6);maxGradient=Math.max(maxGradient,e);}
+    checked++;
+  }
+  console.log("STUDIO_A8C2A_PACKET_PASS",JSON.stringify({checked,maxField,maxGradient,bytes:packet.reliefData.byteLength,seeds,modelBound:true,legacyReject:true}));
 });
