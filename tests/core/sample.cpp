@@ -1,6 +1,8 @@
 // Потребитель использует публичный API Core и отдельный резолвер Regenerator, без JSON-заголовков Core.
 #include <fgm/evaluator.hpp>
+#ifdef FGMP_AXIS_SECTOR_CONSUMER
 #include "axis-sector.hpp"
+#endif
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -12,15 +14,23 @@
 
 int main(int argc, char** argv) {
   try {
+#ifdef FGMP_AXIS_SECTOR_CONSUMER
     const bool sector=argc==4||argc==5;
     const bool reverse=argc==3||argc==5;
     if(argc<2||argc>5||(sector&&std::string_view(argv[2])!="--sector")||
        (reverse&&std::string_view(argv[argc-1])!="--reverse"))
       throw std::runtime_error("E_ARGUMENT");
+#else
+    constexpr bool sector=false;
+    const bool reverse=argc==3;
+    if(argc<2||argc>3||(reverse&&std::string_view(argv[2])!="--reverse"))
+      throw std::runtime_error("E_ARGUMENT");
+#endif
     std::ifstream file(argv[1], std::ios::binary);
     if (!file) throw std::runtime_error("E_FIXTURE");
     const std::string bytes(std::istreambuf_iterator<char>{file}, {});
     fgm::VolumeResolver resolve;
+#ifdef FGMP_AXIS_SECTOR_CONSUMER
     if(sector){
       std::ifstream resource(argv[3],std::ios::binary);
       if(!resource)throw fgm::Error("E_SEAT_SECTOR");
@@ -29,6 +39,7 @@ int main(int argc, char** argv) {
         return fgmr::prepare_axis_sector(d,source);
       };
     }
+#endif
     const auto model=fgm::Evaluator::from_package(bytes,resolve);
     std::vector<fgm::Point> points;
     for (int z = 0; z < 24; ++z)
