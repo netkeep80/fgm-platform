@@ -509,7 +509,25 @@ try{
       const frame=()=>canvas.evaluate(c=>Number(c.dataset.frame||0));
       const digestFrame=()=>canvas.evaluate(c=>c.toDataURL());
       const change=async(action)=>{const n=await frame();await action();await waitFrame(n)};
-      await gallery.goto(url+"/#models");await waitFrame(0);
+      await gallery.goto(url+"/#models");
+      const latest=gallery.locator("#gallery-gpu-preview");
+      const waitLatest=()=>gallery.waitForFunction(()=>document.querySelector("#gallery-gpu-preview").dataset.revision==="mars27_motifs_a7b1"&&document.querySelector("#gallery-gpu-preview").dataset.state==="READY",null,{timeout:60000});
+      await waitLatest();
+      assert.equal(await latest.isVisible(),true);assert.equal(await gallery.locator("#gallery-select option").count(),1);
+      assert.equal(await gallery.locator("#gallery-micro").isVisible(),false);assert.equal(await gallery.locator("#gallery-source-input").isVisible(),false);
+      const currentFrame=await latest.screenshot();
+      await gallery.locator("#model-gallery details summary").click();
+      const exact=await g1Save(gallery,"#gallery-export");assert.equal(createHash("sha256").update(exact).digest("hex"),"23cc5c7f1e5d9e44982fa4556816d7c992bd9b7a38e280c4a37b73cc32d495b2");
+      await gallery.locator("#gallery-archive").check();
+      assert.equal(await gallery.locator("#gallery-select option").count(),3);
+      await gallery.locator("#gallery-select").selectOption("mars27_r1");await waitFrame(0);
+      await gallery.locator("#gallery-archive").uncheck();await waitLatest();
+      assert.equal(await gallery.locator("#gallery-select option").count(),1);
+      assert.deepEqual(await latest.screenshot(),currentFrame);
+      console.log("STUDIO_CURRENT_GALLERY_PASS",{oneCurrent:true,archiveReturn:true,exactExport:true});
+      await gallery.locator("#gallery-archive").check();
+      await gallery.locator("#model-gallery details summary").click();
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
       assert.equal(await gallery.locator("#model-gallery").isVisible(),true);
       assert.equal(await gallery.locator("main").isVisible(),false);
       assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"GEOMETRY");
@@ -1132,7 +1150,10 @@ try{
       assert.match(module,pattern);
       await gallery.route("**/r05-view.mjs",route=>route.fulfill({status:200,contentType:"text/javascript; charset=utf-8",
         body:module.replace(pattern,()=> "export const publishedPrototypes = "+JSON.stringify([entry])+";")}));
-      await gallery.reload();await waitFrame(0);
+      await gallery.reload();await waitLatest();
+      await gallery.locator("#model-gallery details summary").click();await gallery.locator("#gallery-archive").check();
+      await gallery.locator("#model-gallery details summary").click();
+      await change(()=>gallery.locator("#gallery-select").selectOption("synthetic_r1"));
       assert.equal(await canvas.getAttribute("data-revision"),"synthetic_r1");
       const sourceIndependentFrame=await digestFrame();
       assert.equal(await gallery.locator("#gallery-micro").isDisabled(),true);
