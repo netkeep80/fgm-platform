@@ -1070,35 +1070,37 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
       dispose,async render(camera){
         if(closed||lost)throw Error(gpuError("E_MARS_GPU_LOST"));
         if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
-        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null;
+        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null,recoveryMs=null;
+        const reportStage=name=>{stage=name;viewport?.onStage?.(name);};
         try{
-          stage="encode";
+          reportStage("encode");
           await marsGpuChecked(device,async()=>{
             device.queue.writeBuffer(uniform,0,params);
             let encoder=device.createCommandEncoder();const pass=encoder.beginComputePass();
             pass.setPipeline(compute);if(resources.modelInput)pass.setBindGroup(0,resources.modelInput);pass.setBindGroup(1,resources.input);
             pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
             if(recover){
-              stage="relief-readback";
+              reportStage("relief-readback");
               encoder.copyTextureToBuffer({texture},{buffer:readback,bytesPerRow:rowBytes},{width,height});
               device.queue.submit([encoder.finish()]);
               await readback.mapAsync(GPUMapMode.READ);
               let pixels;
               try{pixels=new Uint8Array(readback.getMappedRange().slice(0));}finally{readback.unmap();}
               if(closed||lost)throw Error("E_MARS_GPU_LOST");
-              stage="relief-cpu-recovery";recovery=recover(pixels,rowBytes,width,height,params);
-              if(recovery.resolved>0)device.queue.writeTexture({texture},pixels,{bytesPerRow:rowBytes,rowsPerImage:height},{width,height});
+              reportStage("relief-cpu-recovery");const retryStart=performance.now();
+              recovery=recover(pixels,rowBytes,width,height,params);recoveryMs=performance.now()-retryStart;
+              if(recovery.resolved+recovery.sampled>0)device.queue.writeTexture({texture},pixels,{bytesPerRow:rowBytes,rowsPerImage:height},{width,height});
               encoder=device.createCommandEncoder();
             }
-            stage="canvas-texture";
+            reportStage("canvas-texture");
             const render=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
               loadOp:"clear",storeOp:"store",clearValue:{r:0,g:0,b:0,a:1}}]});
             render.setPipeline(present);render.setBindGroup(0,resources.display);render.draw(3);render.end();
-            stage="submit";device.queue.submit([encoder.finish()]);
-            stage="queue-completion";await device.queue.onSubmittedWorkDone();
+            reportStage("submit");device.queue.submit([encoder.finish()]);
+            reportStage("queue-completion");await device.queue.onSubmittedWorkDone();
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
-          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery};
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery,recoveryMs};
         }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
         finally{busy=false;if(!lost)stage="idle"}
       }};

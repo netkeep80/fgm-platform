@@ -2767,7 +2767,7 @@ u6Node("project-apply").addEventListener("click",()=>{
           if(generation!==gpuGeneration)return;
           gpu=null;gpuFallback("устройство потеряно · "+reason);
         };
-        const viewport={cssWidth:Math.max(1,canvas.getBoundingClientRect().width),dpr:window.devicePixelRatio||1};
+        const viewport={cssWidth:Math.max(1,canvas.getBoundingClientRect().width),dpr:window.devicePixelRatio||1,onStage:stage=>{if(generation===gpuGeneration){gpuCanvas.dataset.stage=stage;renderInfo.textContent="WebGPU · "+stage;}}};
         if(!research){gpuCanvas.width=280;gpuCanvas.height=210;}
         const created=research?await createAnalyticGalleryGpu(gpuCanvas,entry.admitted.packet,onLoss,viewport):
           await createMarsMicroGpu(gpuCanvas,fit,onLoss);
@@ -2778,7 +2778,7 @@ u6Node("project-apply").addEventListener("click",()=>{
       const result=await gpu.render({yaw,pitch,zoom,pan});
       if(cancelled())return;
       gpuCanvas.hidden=false;canvas.hidden=true;
-      gpuCanvas.dataset.state="READY";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode=mode;gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.revision=entry.prototype.revision;
+      gpuCanvas.dataset.state="READY";gpuCanvas.dataset.stage="ready";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode=mode;gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.revision=entry.prototype.revision;
       if(research)delete gpuCanvas.dataset.detail;else gpuCanvas.dataset.detail=String(result.levels);
       gpuCanvas.dataset.zoom=String(zoom);gpuCanvas.dataset.uniformBytes=String(result.uniformBytes);
       gpuCanvas.dataset.ms=String(result.ms);if(result.recovery)gpuCanvas.dataset.recovery=JSON.stringify(result.recovery);else delete gpuCanvas.dataset.recovery;gpuCanvas.dataset.raster=result.width+"×"+result.height;gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
@@ -2787,7 +2787,7 @@ u6Node("project-apply").addEventListener("click",()=>{
       detail.textContent=note+(result.recovery?" Повторная трассировка CPU: "+result.recovery.resolved+"; субпиксельных оценок: "+result.recovery.sampled+"; неразрешённых пикселей: "+result.recovery.remaining+".":"")+" Янтарный цвет — неопределённость."+(research?" Цвет непросмотренных поверхностей определяется профилем.":"");
       renderInfo.textContent="WebGPU · "+(adapter.fallback?"программный адаптер":(adapter.vendor||"адаптер"))+
         (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.width+"×"+result.height+" · "+result.ms.toFixed(1)+" мс";
-      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",raster:[result.width,result.height],recovery:result.recovery,frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
+      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",raster:[result.width,result.height],recovery:result.recovery,recovery_ms:result.recoveryMs,frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
     }catch(error){
       if(!cancelled()){
         gpuFallback(error.message);
