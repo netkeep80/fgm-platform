@@ -755,6 +755,7 @@ try{
         body:module.replace(pattern,()=> "export const publishedPrototypes = "+JSON.stringify([entry])+";")}));
       await gallery.reload();await waitFrame(0);
       assert.equal(await canvas.getAttribute("data-revision"),"synthetic_r1");
+      const sourceIndependentFrame=await digestFrame();
       assert.equal(await gallery.locator("#gallery-micro").isDisabled(),true);
       assert.equal(await gallery.locator("#gallery-render-options").isVisible(),false);
       await gallery.locator("#gallery-directory").setInputFiles(g1Dir);
@@ -764,6 +765,7 @@ try{
       assert.equal(await gallery.locator("#gallery-compare").isEnabled(),true);
       await change(()=>gallery.locator("#gallery-compare").click());assert.equal(await canvas.getAttribute("data-mode"),"compare");
       await change(()=>gallery.locator("#gallery-3d").click());assert.equal(await canvas.getAttribute("data-mode"),"3d");
+      assert.equal(await digestFrame(),sourceIndependentFrame,"loading observations must not change autonomous geometry preview");
       await gallery.locator("#model-gallery details summary").click();
       const candidate=JSON.parse(await g1Save(gallery,"#gallery-export"));
       assert.equal(candidate.format,"fgm-package/1");assert.equal(candidate.model.contributions.length,2);
@@ -844,6 +846,49 @@ try{
     assert.equal(timing.rows[2].cpuCounts.micro,58800);
     console.log("STUDIO_R4C_MATCHED_LATENCY_PASS",JSON.stringify(timing));
   }finally{await timingPage.close()}
+
+  // Direct R04 choice from a different floor: reproduce the disabled Source
+  // button without changing the native placement verification contract.
+  const floorDir=await mkdtemp(join(tmpdir(),"studio-source-type-floor-"));
+  const floorPage=await network.context.newPage();
+  try{
+    await writeStudioUfoCatalogFixture(floorDir);
+    // MAP stores top floor first; global MCD 3 = BARN, 2 = CULTIVAT.
+    await writeFile(join(floorDir,"MAPS/CULTA00.MAP"),Buffer.from([1,1,2,0,0,0,3,0,0,0,2]));
+    await floorPage.goto(url);
+    await floorPage.locator("#directory").setInputFiles(floorDir);
+    await floorPage.locator("#catalog-map option[value=CULTA00]").waitFor({state:"attached"});
+    await floorPage.locator("#catalog-map").selectOption("CULTA00");
+    await floorPage.waitForFunction(()=>document.querySelector("#source-page-status").textContent.includes("Z=0")&&
+      !document.querySelector("#catalog-element").disabled);
+    await floorPage.locator("#catalog-element").click();
+    await floorPage.locator('#catalog-element-options [role="option"]').filter({hasText:/BARN/}).click();
+    await floorPage.waitForFunction(()=>document.querySelector("#source-floor").value==="1"&&
+      document.querySelector("#source-page-status").textContent.includes("Z=1")&&
+      !document.querySelector("#run").disabled&&document.querySelector("#status").dataset.state==="READY");
+    await floorPage.locator("#run").click();
+    await floorPage.waitForFunction(()=>document.querySelector("#status").dataset.state==="COMPLETED");
+    const result=JSON.parse(await floorPage.locator("#metrics").textContent());
+    assert.deepEqual(result.tile,[0,0,1]);assert.equal(result.source.dataset_label,"BARN");
+    await floorPage.locator("#gallery-link").click();
+    await floorPage.waitForFunction(()=>!document.querySelector("#model-gallery").hidden);
+    await floorPage.evaluate(()=>location.hash="#source");
+    await floorPage.waitForFunction(()=>document.querySelector("#model-gallery").hidden);
+    assert.deepEqual(JSON.parse(await floorPage.locator("#metrics").textContent()).tile,[0,0,1]);
+    // A manually changed floor may block a representative, but must say why.
+    await floorPage.locator("#source-floor").selectOption("0");
+    await floorPage.waitForFunction(()=>document.querySelector("#source-page-status").textContent.includes("Z=0")&&
+      document.querySelector("#status").dataset.state==="BLOCKED");
+    assert.equal(await floorPage.locator("#run").isDisabled(),true);
+    assert.match(await floorPage.locator("#status").textContent(),/Z=1/);
+    await floorPage.locator("#catalog-element").click();
+    await floorPage.locator('#catalog-element-options [role="option"]').filter({hasText:/CULTIVAT/}).click();
+    await floorPage.waitForFunction(()=>!document.querySelector("#run").disabled&&document.querySelector("#status").dataset.state==="READY");
+    await floorPage.locator("#run").click();
+    await floorPage.waitForFunction(()=>document.querySelector("#status").dataset.state==="COMPLETED");
+    assert.deepEqual(JSON.parse(await floorPage.locator("#metrics").textContent()).tile,[0,0,0]);
+    console.log("STUDIO_SOURCE_TYPE_FLOOR_AND_GALLERY_ROUTE_PASS");
+  }finally{await floorPage.close();await rm(floorDir,{recursive:true,force:true})}
 
   // Negative source identity: valid bytes are not enough when the binding is wrong.
   await page.locator("#sprite-dataset").fill("UNKNOWN");
@@ -1485,9 +1530,15 @@ try{
         assert.equal(await page.locator("#object-hypotheses").evaluate(el=>
           document.activeElement===el && !el.disabled),true,
           "removing with disabled Add must focus an enabled hypothesis control");
-        // Restore the native part from the original R02 grid, not via type key.
+        // Restore the exact native part, not an ordinal on a possibly
+        // different floor after automatic representative-floor navigation.
         await workspaceU2("source").click();
-        await u1Grid.nth(4).click();
+        if(await page.locator("#source-floor").inputValue()!=="0")
+          await page.locator("#source-floor").selectOption("0");
+        const originalPart=page.locator('#source-grid button[data-source-part-ref="'+b.ref+'"]');
+        await originalPart.waitFor({state:"visible"});
+        assert.equal(await page.locator("#source-floor").inputValue(),"0");
+        await originalPart.click();
         await workspaceU2("object").click();
         assert.equal(await page.locator("#object-add").isDisabled(),false);
         await page.locator("#object-add").click();
@@ -1677,11 +1728,19 @@ try{
         assert.equal(await u1Grid.first().getAttribute("aria-pressed"),"true");
         await page.setViewportSize({width:1280,height:900});
         console.log("STUDIO_D4_U1_FLOOR_PAGE_RACE_AND_IDENTITY_PASS");
+      }catch(error){
+        console.error("STUDIO_D4_U1_PRIMARY_FAILURE",error);
+        throw error;
       }finally{
-        await pick();await mapMenu.selectOption("CULTA00");
-        await page.waitForFunction(()=>!document.querySelector("#catalog-element").disabled,
-          null,{timeout:60000});
-        await rm(u1Dir,{recursive:true,force:true});
+        // Cleanup may start from Object after a failed assertion. Restore
+        // Source explicitly instead of masking the primary failure with a
+        // timeout on its hidden catalog control.
+        try{
+          await workspace("source").click();
+          await pick();await mapMenu.selectOption("CULTA00");
+          await page.waitForFunction(()=>!document.querySelector("#catalog-element").disabled,
+            null,{timeout:60000});
+        }finally{await rm(u1Dir,{recursive:true,force:true})}
       }
 
 
