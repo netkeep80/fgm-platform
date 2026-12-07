@@ -1427,7 +1427,7 @@ function evaluateReliefGeometry(g,b,p){
     add(k*(g[9]*x+g[10]*y),[k*g[9]/h[0],k*g[10]/h[1],0]);
     if(g[10]!==0)add(k*(g[9]*x-g[10]*y),[k*g[9]/h[0],-k*g[10]/h[1],0]);
   }else throw Error("E_ANALYTIC_RELIEF");
-  const f0=Math.max(...fs),r=b[0],mn=b.slice(4,7);
+  const f0=Math.max(...fs),r=b[0],mn=Array.from(b.slice(4,7));
   const u=b[1]===0?1:Math.max(0,Math.min(1,(q.reduce((v,x,i)=>v+x*mn[i],0)-b[2])/b[3]));
   const m=u*u*(3-2*u),dm=mn.map(v=>v*(b[1]===0?0:6*u*(1-u)/b[3]));
   const indices=fs.map((v,i)=>v===f0?i:-1).filter(i=>i>=0);

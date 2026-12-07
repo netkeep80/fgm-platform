@@ -793,7 +793,8 @@ test("A8-B2 portable rounded resources, field and analytic gradient",async()=>{
   }
   const exact=preparePackage(opened.package,opened.resolveVolume);
   let maxField=0,maxGradient=0,checked=0,regular=0,near=0,changed=0;
-  const step=1e-5;
+  // This grid has a minimum hard-face switching margin >2*step.
+  const step=1e-6;
   for(const [id,shape] of Object.entries(shapes)){
     const index=packet.geometry.ids.indexOf(id),raw=canonical(shape);
     const evaluate=await prepareAnalyticReliefResource({format:"analytic_relief_v1",sha256:hash(raw)},raw);
@@ -813,14 +814,10 @@ test("A8-B2 portable rounded resources, field and analytic gradient",async()=>{
           const l=point.slice(),r=point.slice();l[i]-=step;r[i]+=step;
           return (sampleRoundedAnalyticPacket(packet,index,r).value-sampleRoundedAnalyticPacket(packet,index,l).value)/(2*step);
         });
-        // Avoid finite differences across a hard maximum transition in a protected region.
         const discrepancy=Math.hypot(...numeric.map((x,i)=>x-v.gradient[i]));
-        if(discrepancy<.001){maxGradient=Math.max(maxGradient,discrepancy);regular++;}
-        else {
-          const left=point.map((x,i)=>x-v.gradient[i]*step),right=point.map((x,i)=>x+v.gradient[i]*step);
-          const vl=sampleRoundedAnalyticPacket(packet,index,left),vr=sampleRoundedAnalyticPacket(packet,index,right);
-          assert.ok(!vl.gradient||!vr.gradient||Math.hypot(...vl.gradient.map((x,i)=>x-vr.gradient[i]))>.001);
-        }
+        // Every reported regular gradient is tested; no discrepancy-based exclusion.
+        assert.ok(discrepancy<1e-5,JSON.stringify({id,point,discrepancy}));
+        maxGradient=Math.max(maxGradient,discrepancy);regular++;
         if(v.normal)assert.ok(Math.abs(Math.hypot(...v.normal)-1)<1e-12);
       }
       checked++;
