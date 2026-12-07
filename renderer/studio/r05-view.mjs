@@ -1561,3 +1561,132 @@ export function traceAnalyticPacket(packet,o,d){
   return {status:"HIT",owner:ids[best.j],part:best.j,t:best.l/length,n,
     rgb:sampleAnalyticPacket(data,best.j,p,n).slice(1),inferred:data[best.j*48+11]===0};
 }
+
+// A5b.2: shared packet declarations/appearance, independent analytic ray entry.
+export const analyticRayShader=analyticPacketShader.slice(0,analyticPacketShader.indexOf("@compute"))+`
+const rayEps:f32=0.00015;
+const rayInf:f32=1e20;
+struct RaySpan { lo:f32, hi:f32, nlo:vec3f, nhi:vec3f, valid:u32, amb:u32, tie:u32 }
+struct RayChoice { depth:f32, normal:vec3f, index:u32, hit:u32, amb:u32, tie:u32 }
+struct RayHit { summary:vec4f, normal:vec4f, color:vec4f }
+fn rayFull()->RaySpan{
+  return RaySpan(-rayInf,rayInf,vec3f(0),vec3f(0),1u,0u,0u);
+}
+fn rayClip(s:RaySpan,q:vec3f,d:vec3f,n:vec3f,h:f32)->RaySpan{
+  var v=s;
+  if(v.valid==0u){return v;}
+  let den=dot(n,d);let num=h-dot(n,q);
+  let tol=rayEps*length(n);
+  if(abs(den)<1e-10){
+    // Within the admitted origin/geometry domain, no regular hit occurs beyond 2048.
+    if(num < -tol){v.valid=0u;}
+    else if(abs(num)<=tol){v.amb=1u;}
+    return v;
+  }
+  let t=num/den;
+  if(den<0.0){
+    if(t>v.lo+rayEps){v.lo=t;v.nlo=normalize(n);v.tie=0u;}
+    else if(abs(t-v.lo)<=rayEps){v.tie=1u;}
+  }else{
+    v.hi=min(v.hi,t);
+  }
+  if(v.lo>v.hi+rayEps){v.valid=0u;}
+  return v;
+}
+fn rayQuad(q:vec3f,d:vec3f,scale:vec3f,r:f32,radial:bool)->RaySpan{
+  var v=rayFull();var u=q/scale;var w=d/scale;
+  if(radial){u.z=0.0;w.z=0.0;}
+  let a=dot(w,w);
+  let tol=rayEps/min(scale.x,min(scale.y,scale.z));
+  if(a<1e-20){
+    let delta=length(u)-r;
+    if(delta>tol){v.valid=0u;}
+    else if(abs(delta)<=tol){v.amb=1u;}
+    return v;
+  }
+  let mid=-dot(u,w)/a;
+  let dist=length(u+mid*w);
+  if(dist>r+tol){v.valid=0u;return v;}
+  let halfWidth=sqrt(max(0.0,(r-dist)*(r+dist))/a);
+  v.lo=mid-halfWidth;v.hi=mid+halfWidth;
+  var nl=(q+v.lo*d)/(scale*scale);
+  var nh=(q+v.hi*d)/(scale*scale);
+  if(radial){nl.z=0.0;nh.z=0.0;}
+  if(length(nl)>0.0){v.nlo=normalize(nl);}
+  if(length(nh)>0.0){v.nhi=normalize(nh);}
+  if(abs(dist-r)<=tol){v.amb=1u;}
+  return v;
+}
+fn rayConsider(c:RayChoice,s:RaySpan,j:u32)->RayChoice{
+  var v=c;
+  if(s.valid==0u||s.hi < -rayEps){return v;}
+  if(s.amb!=0u||s.hi-s.lo<=rayEps||s.lo<=rayEps||
+    s.tie!=0u||length(s.nlo)<0.5||s.lo>2048.0){
+    v.amb=1u;return v;
+  }
+  if(v.hit==0u||s.lo<v.depth-rayEps){
+    v.depth=s.lo;v.normal=s.nlo;v.index=j;v.hit=1u;v.tie=0u;
+  }else if(abs(s.lo-v.depth)<=rayEps){v.tie=1u;}
+  return v;
+}
+fn rayPart(c:RayChoice,a:Part,j:u32,o:vec3f,d:vec3f)->RayChoice{
+  var v=c;
+  let kind=u32(a.v[0].w);let q=o-a.v[0].xyz;let h=a.v[1].xyz;
+  var s=rayFull();
+  if(kind==1u){
+    s=rayClip(s,q,d,vec3f(1,0,0),h.x);s=rayClip(s,q,d,vec3f(-1,0,0),h.x);
+    s=rayClip(s,q,d,vec3f(0,1,0),h.y);s=rayClip(s,q,d,vec3f(0,-1,0),h.y);
+    s=rayClip(s,q,d,vec3f(0,0,1),h.z);s=rayClip(s,q,d,vec3f(0,0,-1),h.z);
+  }else if(kind==2u||kind==3u){
+    if(kind==2u){s=rayQuad(q,d,vec3f(1),h.x,false);}
+    else{s=rayQuad(q,d,vec3f(h.xy,1),1.0,true);}
+    let z=select(h.z,a.v[1].w,kind==2u);
+    s=rayClip(s,q,d,vec3f(0,0,1),z);s=rayClip(s,q,d,vec3f(0,0,-1),z);
+    if(kind==3u){
+      let sn=a.v[2].y/h.x;let cs=a.v[2].z/h.y;
+      s=rayClip(s,q,d,vec3f(sn,cs,0),0.0);
+      if(cs!=0.0){s=rayClip(s,q,d,vec3f(sn,-cs,0),0.0);}
+    }
+  }else{v.amb=1u;return v;}
+  if(s.valid==0u||s.hi < -rayEps){return v;}
+  if(kind==3u){
+    let inner=rayQuad(q,d,vec3f(h.xy,1),a.v[2].x,true);
+    if(inner.valid!=0u&&inner.hi>=s.lo-rayEps&&inner.lo<=s.hi+rayEps){
+      if(inner.amb!=0u){v.amb=1u;return v;}
+      if(inner.lo>s.lo+rayEps){
+        var left=s;left.hi=min(s.hi,inner.lo);v=rayConsider(v,left,j);
+      }else if(inner.lo > -rayInf && abs(inner.lo-s.lo)<=rayEps){v.amb=1u;}
+      if(inner.hi<s.hi-rayEps){
+        var right=s;
+        if(inner.hi>s.lo){right.lo=inner.hi;right.nlo=-inner.nhi;right.tie=0u;}
+        v=rayConsider(v,right,j);
+      }else if(inner.hi < rayInf && abs(inner.hi-s.hi)<=rayEps){v.amb=1u;}
+      return v;
+    }
+  }
+  return rayConsider(v,s,j);
+}
+fn rayStatus(code:f32)->RayHit{
+  return RayHit(vec4f(code,-1,-1,0),vec4f(0),vec4f(0));
+}
+fn tracePacketRay(o:vec3f,d:vec3f)->RayHit{
+  let mag=length(d);
+  if(!(mag>=1e-6&&mag<=512.0)||!all(abs(o)<=vec3f(512))||arrayLength(&parts)==0u){return rayStatus(2);}
+  let dir=d/mag;
+  var c=RayChoice(rayInf,vec3f(0),0u,0u,0u,0u);
+  for(var j=0u;j<arrayLength(&parts);j++){
+    c=rayPart(c,parts[j],j,o,dir);
+  }
+  if(c.amb!=0u||c.tie!=0u){return rayStatus(2);}
+  if(c.hit==0u){return rayStatus(0);}
+  let a=parts[c.index];let p=o+c.depth*dir;
+  return RayHit(vec4f(1,c.depth/mag,f32(c.index),select(0.0,1.0,a.v[2].w==0.0)),
+    vec4f(c.normal,0),vec4f(rgb(a,p,c.normal),0));
+}
+@compute @workgroup_size(64)
+fn sampleRay(@builtin(global_invocation_id) id:vec3u){
+  if(id.x>=arrayLength(&queries)||id.x>=arrayLength(&results)/3u){return;}
+  let q=queries[id.x];let hit=tracePacketRay(q.p.xyz,q.n.xyz);
+  results[3u*id.x]=hit.summary;results[3u*id.x+1u]=hit.normal;results[3u*id.x+2u]=hit.color;
+}
+`;
