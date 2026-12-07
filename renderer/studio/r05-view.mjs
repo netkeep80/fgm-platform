@@ -2472,6 +2472,106 @@ fn sampleRoundedPoint(@builtin(global_invocation_id) id:vec3u){
 }
 `;
 export const roundedMotifRayShader=withMotifShader(roundedAnalyticRayShader);
+// A8-C2b.1: checked specialization of the established rounded ray kernel.
+function withReliefShader(code){
+  const replace=(from,to)=>{
+    seatNeed(code.split(from).length===2,"E_RELIEF_SHADER_CONTRACT");
+    code=code.replace(from,to);
+  };
+  replace("struct RrValue {",`
+// Three vec4u are exactly the 12 mixed words of compileReliefAnalyticPacket.
+struct RnProfile { a:vec4u, b:vec4u, seeds:vec4u }
+@group(0) @binding(5) var<storage,read> reliefParts:array<RnProfile>;
+fn rnValid(h:RnProfile)->bool{
+  let a=bitcast<vec4f>(h.a);let b=bitcast<vec4f>(h.b);
+  if(!all(abs(a.xyz)<=vec3f(64))||!(a.w>=.25&&a.w<=64.0)||
+    !(b.x>=1.0&&b.x<=8.0&&b.y>=0.0&&b.y<=.125&&b.z>0.0&&b.z<=.25)||h.b.w>4u){return false;}
+  var seeds=h.seeds;
+  for(var i=h.b.w;i<4u;i++){if(seeds[i]!=0u){return false;}}
+  return true;
+}
+fn rnHash(cell:vec3i,seed:u32)->u32{
+  let c=bitcast<vec3u>(cell);
+  var v=seed^(c.x*0x9e3779b9u)^(c.y*0x85ebca6bu)^(c.z*0xc2b2ae35u);
+  v=(v^(v>>16u))*0x7feb352du;v=(v^(v>>15u))*0x846ca68bu;return v^(v>>16u);
+}
+fn rnNoise(p:vec3f,seed:u32)->vec4f{
+  let cell=vec3i(floor(p));let t=p-vec3f(cell);
+  let u=t*t*(3.0-2.0*t);let du=6.0*t*(1.0-t);
+  var v=0.0;var g=vec3f(0);
+  for(var k=0u;k<8u;k++){
+    let bits=vec3u(k&1u,(k>>1u)&1u,(k>>2u)&1u);
+    let positive=bits==vec3u(1);
+    let w=select(vec3f(1)-u,u,positive);let dw=select(-du,du,positive);
+    let x=2.0*f32(rnHash(cell+vec3i(bits),seed)>>8u)/16777215.0-1.0;
+    v+=x*w.x*w.y*w.z;
+    g+=x*vec3f(dw.x*w.y*w.z,w.x*dw.y*w.z,w.x*w.y*dw.z);
+  }
+  return vec4f(g,v);
+}
+fn rnEval(q:vec3f,h:RnProfile)->vec4f{
+  let a=bitcast<vec4f>(h.a);let b=bitcast<vec4f>(h.b);
+  var amp=b.y;var f=b.x/a.w;var v=vec4f(0);var seeds=h.seeds;
+  for(var k=0u;k<h.b.w;k++){
+    if(amp!=0.0){let n=rnNoise((q-a.xyz)*f,seeds[k]);v+=amp*vec4f(f*n.xyz,n.w);}
+    amp*=b.z;f*=2.0;
+  }
+  return v;
+}
+// A, directional D, Hessian H, isotropic Lipschitz bound.
+fn rnBounds(h:RnProfile,dir:vec3f)->vec4f{
+  let a=bitcast<vec4f>(h.a);let b=bitcast<vec4f>(h.b);
+  var amp=b.y;var f=b.x/a.w;var v=vec4f(0);
+  let d=3.0*dot(abs(dir),vec3f(1));
+  for(var k=0u;k<h.b.w;k++){
+    v+=vec4f(amp,d*amp*f,30.0*amp*f*f,5.196153*amp*f);
+    amp*=b.z;f*=2.0;
+  }
+  return v*1.00001;
+}
+struct RrValue {`);
+  replace("q:vec3f, normal:vec4f","q:vec3f, normal:vec4f, noise:vec4f");
+  replace("fn rrEval(a:Part,r:RrData,q:vec3f)","fn rrEval(a:Part,r:RrData,q:vec3f,hp:RnProfile)");
+  replace("  if(good&&length(gr)>1e-8)",`  v.noise=rnEval(q,hp);
+  if(m>0.0){
+    let dm=select(r.maskNormal.xyz*(6.0*u*(1.0-u)/r.params.w),vec3f(0),r.params.y==0.0);
+    v.value-=m*v.noise.w;gr-=m*v.noise.xyz+v.noise.w*dm;
+  }
+  if(good&&length(gr)>1e-8)`);
+  replace("mm:RrValue,L0:f32,guard:f32)","mm:RrValue,L0:f32,guard:f32,nb:vec4f,coordinateGuard:f32)");
+  replace("  let hardUsed=w==0.0",`  if(nb.x>0.0&&mhi>0.0){
+    let slopeError=nb.z*coordinateGuard+guard*(1.0+nb.y);
+    let lower=max(-nb.y,dot(M.noise.xyz,dir)-nb.z*h-slopeError);
+    upper+=max(-mlo*lower,-mhi*lower);
+    if(mlo<1.0){upper+=min(nb.x,abs(M.noise.w)+nb.y*h+guard)*1.5*abs(maskSlope);}
+  }
+  let hardUsed=w==0.0`);
+  replace("work:ptr<function,u32>,limit:u32)","work:ptr<function,u32>,limit:u32,hp:RnProfile)");
+  replace("  let guard=2e-7*(1.0+max(abs(q0.x),max(abs(q0.y),abs(q0.z)))+span.hi);",`  let nb=rnBounds(hp,dir);
+  let anchor=bitcast<vec4f>(hp.a).xyz;
+  let coordinateGuard=4e-7*(1.0+length(q0)+span.hi+length(anchor));
+  let guard=max(2e-7*(1.0+max(abs(q0.x),max(abs(q0.y),abs(q0.z)))+span.hi),
+    coordinateGuard*nb.w+2e-7*nb.x);`);
+  replace("  let L=L0+r.params.x*0.75*abs(maskSlope);","  let L=L0+nb.y+(r.params.x*0.5+nb.x)*1.5*abs(maskSlope);");
+  for(const arg of ["mid","lo","hi","t","l","z","((lo+hi)*0.5)"]){
+    replace("rrEval(a,r,q0+"+arg+"*dir)","rrEval(a,r,q0+"+arg+"*dir,hp)");
+  }
+  replace("rrDerivative(a,r,dir,hi-lo,A,Z,M,L0,guard)","rrDerivative(a,r,dir,hi-lo,A,Z,M,L0,guard,nb,coordinateGuard)");
+  replace("rrDerivative(a,r,dir,hi-lo,A,Z,R,L0,guard)","rrDerivative(a,r,dir,hi-lo,A,Z,R,L0,guard,nb,coordinateGuard)");
+  replace("arrayLength(&roundingParts)!=n||limit","arrayLength(&roundingParts)!=n||arrayLength(&reliefParts)!=n||limit");
+  replace("    let h=vec3f(a.v[1].xy,select(a.v[1].z,a.v[1].w,kind==2u))+vec3f(0.0003);",`    let hp=reliefParts[i];if(!rnValid(hp)){return rrStatus(2u,0u);}
+    let amplitude=rnBounds(hp,dir).x;
+    let xy=select(vec2f(amplitude),a.v[1].xy*(amplitude/min(a.v[1].x,a.v[1].y)),kind==3u);
+    let h=vec3f(a.v[1].xy+xy,select(a.v[1].z,a.v[1].w,kind==2u)+amplitude)+vec3f(0.0003);`);
+  replace("o,dir,span,&work,limit)","o,dir,span,&work,limit,reliefParts[span.partIndex])");
+  replace("  let a=parts[j];let v=rrEval(a,roundingParts[j],q.p.xyz-a.v[0].xyz);",`  if(j>=arrayLength(&reliefParts)){return;}
+  let hp=reliefParts[j];if(!rnValid(hp)){results[2u*id.x]=vec4f(1e30);return;}
+  let a=parts[j];let v=rrEval(a,roundingParts[j],q.p.xyz-a.v[0].xyz,hp);`);
+  return code;
+}
+export const reliefAnalyticRayShader=withReliefShader(roundedAnalyticRayShader);
+export const reliefMotifRayShader=withReliefShader(roundedMotifRayShader);
+
 // Reuse the exact diagnostic ray kernel and the common frame/present entry.
 export const roundedAnalyticFrameShader=roundedAnalyticRayShader+
   analyticFrameShader.slice(analyticFrameShader.indexOf("struct FrameCamera"))
