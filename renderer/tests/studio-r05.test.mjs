@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -740,4 +740,13 @@ test("A7b.1 local motif profile: exact geometry, bounded basis, independent poin
   ])await assert.rejects(()=>admitAnalyticBundle(variant(change)));
   assert.equal(analyticMotifPartFloats,112);
   console.log("STUDIO_A7B1_MOTIF_PASS",JSON.stringify({checked,max,bytes:p.data.byteLength,geometryInvariant:true,negative:11,expansion:true}));
+});
+
+test("current gallery model is the exact fitted A7b.1 candidate",async()=>{
+  const text=await buildCurrentSeatBundle(),a=await admitAnalyticBundle(text),old=await admitAnalyticBundle(await buildSeatResearchBundle());
+  assert.equal(a.digest,"23cc5c7f1e5d9e44982fa4556816d7c992bd9b7a38e280c4a37b73cc32d495b2");
+  assert.equal(a.packet.model,old.packet.model);assert.equal(text.length,6406);assert.equal(a.packet.stride,112);
+  const b=await openSeatResearchBundle(text);assert.equal(Object.values(b.appearance.parts).reduce((n,p)=>n+p.motifs.length,0),8);
+  assert.notDeepEqual(renderAnalyticPacket(a.packet,.71,.43,1,64,48).data,renderAnalyticPacket(old.packet,.71,.43,1,64,48).data);
+  console.log("STUDIO_CURRENT_SEAT_PASS",a.digest);
 });
