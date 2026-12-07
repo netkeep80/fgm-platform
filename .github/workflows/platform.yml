@@ -375,10 +375,17 @@ jobs:
         run: |
           python -m scripts.studio_release current --revision "$GITHUB_SHA"
       - name: Upload exactly the admitted site
+        id: pages_upload
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         with:
           path: renderer/build/selected/site
           name: github-pages-${{ github.run_attempt }}
+      - name: Wait for exact admitted Pages artifact
+        working-directory: renderer
+        env:
+          PAGES_ARTIFACT_ID: ${{ steps.pages_upload.outputs.artifact_id }}
+        run: |
+          python -m scripts.studio_release wait-pages --artifact-id "$PAGES_ARTIFACT_ID" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --revision "$GITHUB_SHA"
       - name: Deploy admitted Platform site
         id: deploy
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
@@ -423,14 +430,23 @@ jobs:
           path: renderer/build/studio-http-smoke.png
           if-no-files-found: error
       - name: Upload authenticated fallback after failed publication
+        id: fallback_upload
         if: failure() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') && steps.previous.outputs.revision != '' && steps.previous.outputs.revision != steps.prepare.outputs.revision
         uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b
         with:
           path: renderer/build/previous/site
           name: github-pages-fallback-${{ github.run_attempt }}
+      - name: Wait for exact fallback Pages artifact
+        id: fallback_visible
+        if: failure() && steps.fallback_upload.outcome == 'success'
+        working-directory: renderer
+        env:
+          PAGES_ARTIFACT_ID: ${{ steps.fallback_upload.outputs.artifact_id }}
+        run: |
+          python -m scripts.studio_release wait-pages --artifact-id "$PAGES_ARTIFACT_ID" --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" --revision "$GITHUB_SHA" --fallback
       - name: Restore the prior verified Platform site
         id: fallback
-        if: failure() && (steps.deploy.outcome == 'success' || steps.deploy.outcome == 'failure') && steps.previous.outputs.revision != '' && steps.previous.outputs.revision != steps.prepare.outputs.revision
+        if: failure() && steps.fallback_visible.outcome == 'success'
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
         with:
           artifact_name: github-pages-fallback-${{ github.run_attempt }}

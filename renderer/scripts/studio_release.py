@@ -159,6 +159,45 @@ def check_ci_origin(artifact: dict, run: dict, jobs: dict, revision: str, run_id
     return checksum.removeprefix("sha256:")
 
 
+def wait_pages_artifact(artifact_id: int, run_id: int, attempt: int, revision: str, *,
+                        fallback=False, query=api, sleep=time.sleep) -> dict:
+    """Wait only for REST list visibility of the exact newly uploaded Pages artifact."""
+    require(type(artifact_id) is int and artifact_id > 0, "ARTIFACT")
+    require(type(run_id) is int and run_id > 0 and type(attempt) is int and attempt > 0, "RUN")
+    check_current_main(revision, query)
+    run = query(f"actions/runs/{run_id}")
+    require(run.get("id") == run_id and run.get("run_attempt") == attempt
+            and run.get("head_sha") == revision and run.get("head_branch") == "main"
+            and run.get("path") == WORKFLOW, "RUN")
+    name = f"github-pages-{'fallback-' if fallback else ''}{attempt}"
+    # deploy-pages enumerates the run artifact list, not the upload response.
+    # Require two consecutive complete observations to absorb list propagation.
+    consecutive = 0
+    for poll in range(20):
+        data = query(f"actions/runs/{run_id}/artifacts?per_page=100")
+        artifacts = data.get("artifacts")
+        require(isinstance(artifacts, list) and type(data.get("total_count")) is int
+                and data["total_count"] == len(artifacts) and len(artifacts) < 100
+                and all(isinstance(a, dict) for a in artifacts), "PAGES_LIST")
+        matches = [a for a in artifacts if a.get("name") == name]
+        ids = [a for a in artifacts if a.get("id") == artifact_id]
+        require(len(matches) <= 1 and len(ids) <= 1, "PAGES_DUPLICATE")
+        if matches or ids:
+            require(len(matches) == len(ids) == 1 and matches[0] is ids[0]
+                    and type(matches[0].get("id")) is int and matches[0].get("expired") is False
+                    and type(matches[0].get("size_in_bytes")) is int
+                    and matches[0]["size_in_bytes"] > 0, "PAGES_IDENTITY")
+            consecutive += 1
+            if consecutive == 2:
+                check_current_main(revision, query)
+                return {"artifact_id": artifact_id, "name": name, "polls": poll + 1}
+        else:
+            consecutive = 0
+        if poll != 19:
+            sleep(3)
+    raise ValueError("E_STUDIO_RELEASE_PAGES_NOT_VISIBLE")
+
+
 def prepare_ci(output: Path, revision: str, artifact_id: int, run_id: int, attempt: int, *,
                repo: Path = PLATFORM, query=api, download=None) -> dict:
     require(type(artifact_id) is int and artifact_id > 0, "ARTIFACT")
@@ -347,7 +386,7 @@ def emit(info: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("seal", "prepare", "restore", "previous", "retain", "current"))
+    parser.add_argument("mode", choices=("seal", "prepare", "restore", "previous", "retain", "current", "wait-pages"))
     parser.add_argument("--input", type=Path)
     parser.add_argument("--output", type=Path)
     parser.add_argument("--revision", default="")
@@ -356,6 +395,7 @@ def main() -> None:
     parser.add_argument("--run-id", type=int)
     parser.add_argument("--attempt", type=int)
     parser.add_argument("--bundle", type=Path)
+    parser.add_argument("--fallback", action="store_true")
     args = parser.parse_args()
     try:
         if args.mode == "seal":
@@ -369,6 +409,14 @@ def main() -> None:
                     and os.environ.get("GITHUB_RUN_ATTEMPT") == str(args.attempt)
                     and args.output is not None, "CONTEXT")
             info = prepare_ci(args.output, args.revision, args.artifact_id, args.run_id, args.attempt)
+        elif args.mode == "wait-pages":
+            require(os.environ.get("GITHUB_REPOSITORY") == REPOSITORY
+                    and os.environ.get("GITHUB_REF") == "refs/heads/main"
+                    and os.environ.get("GITHUB_SHA") == args.revision
+                    and os.environ.get("GITHUB_RUN_ID") == str(args.run_id)
+                    and os.environ.get("GITHUB_RUN_ATTEMPT") == str(args.attempt), "CONTEXT")
+            info = wait_pages_artifact(args.artifact_id, args.run_id, args.attempt,
+                                       args.revision, fallback=args.fallback)
         elif args.mode == "restore":
             require(args.output is not None, "ARGUMENTS")
             info = restore(args.revision, args.output)
