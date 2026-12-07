@@ -1366,13 +1366,13 @@ try{
       async function compareRoundedFrames(frameCases){
       let roundedPixels=0,roundedPixelMax=0;
       const statuses=[0,0,0],closeups=[];
-      for(const [p,code,pipe] of frameCases){
+      for(const [p,code,pipe,view={yaw:.71,pitch:.43}] of frameCases){
         const m=device.createShaderModule({code});
         const errors=(await m.getCompilationInfo()).messages.filter(x=>x.type==="error");
         if(errors.length)throw Error("A8B3B2_FRAME "+errors.map(x=>x.message).join("\n"));
         const fp=await device.createComputePipelineAsync({layout:"auto",compute:{module:m,entryPoint:"frame"}});
         for(const zoom of [1,100]){
-          const w=32,h=24,rowBytes=256,params=analyticGpuCamera(p.geometry,{yaw:.71,pitch:.43,zoom,width:w,height:h});
+          const w=32,h=24,rowBytes=256,params=analyticGpuCamera(p.geometry,{...view,zoom,width:w,height:h});
           const rays=[],f=Math.fround;
           for(let y=0;y<h;y++)for(let x=0;x<w;x++){
             rays.push([[0,1,2].map(i=>f(f(params[i]+f(x*params[4+i]))+f(y*params[8+i]))),Array.from(params.subarray(12,15))]);
@@ -1523,8 +1523,8 @@ try{
         const neutral=part(1,[0,0,0],[1,1,1]);neutral[11]=0;
         const neutralBox=rounded(packet(neutral),roundData());
         const neutralFrame=await compareRoundedFrames([
-          [withNoise(neutralBox),reliefAnalyticFrameShader,reliefPipe],
-          [withNoise(neutralBox,undefined,0),reliefAnalyticFrameShader,reliefPipe]
+          [withNoise(neutralBox),reliefAnalyticFrameShader,reliefPipe,{yaw:0,pitch:0}],
+          [withNoise(neutralBox,undefined,0),reliefAnalyticFrameShader,reliefPipe,{yaw:0,pitch:0}]
         ]);
         if(neutralFrame.closeups[0].hits<700||neutralFrame.closeups[0].colors<2||
           neutralFrame.closeups[1].hits!==768||neutralFrame.closeups[1].colors!==1)

@@ -1261,7 +1261,7 @@ test("A8 neutral material reveals geometric relief in the frame but not in model
   const raw=traceReliefAnalyticPacket(relief,[3,.2,.3],[-1,0,0]);
   assert.equal(raw.status,"HIT");assert.deepEqual(raw.rgb,[140,140,140]);assert.equal(raw.inferred,true);
   assert.deepEqual(reliefPreviewRGB(raw.rgb,raw.n,false),raw.rgb);
-  const frames=[relief,zero].map(p=>renderAnalyticPacket(p,.71,.43,100,32,24));
+  const frames=[relief,zero].map(p=>renderAnalyticPacket(p,0,0,100,32,24));
   const colors=f=>new Set(Array.from({length:768},(_,i)=>f.data.subarray(4*i,4*i+3).join(",")));
   assert.ok(frames[0].counts.HIT>=700);assert.ok(colors(frames[0]).size>=2);
   assert.equal(frames[1].counts.HIT,768);assert.equal(colors(frames[1]).size,1);
