@@ -1722,11 +1722,19 @@ try{
         assert.equal(await u1Grid.first().getAttribute("aria-pressed"),"true");
         await page.setViewportSize({width:1280,height:900});
         console.log("STUDIO_D4_U1_FLOOR_PAGE_RACE_AND_IDENTITY_PASS");
+      }catch(error){
+        console.error("STUDIO_D4_U1_PRIMARY_FAILURE",error);
+        throw error;
       }finally{
-        await pick();await mapMenu.selectOption("CULTA00");
-        await page.waitForFunction(()=>!document.querySelector("#catalog-element").disabled,
-          null,{timeout:60000});
-        await rm(u1Dir,{recursive:true,force:true});
+        // Cleanup may start from Object after a failed assertion. Restore
+        // Source explicitly instead of masking the primary failure with a
+        // timeout on its hidden catalog control.
+        try{
+          await workspace("source").click();
+          await pick();await mapMenu.selectOption("CULTA00");
+          await page.waitForFunction(()=>!document.querySelector("#catalog-element").disabled,
+            null,{timeout:60000});
+        }finally{await rm(u1Dir,{recursive:true,force:true})}
       }
 
 
