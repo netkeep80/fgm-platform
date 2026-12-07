@@ -737,6 +737,31 @@ try{
       assert.equal(await digestFrame(),startFrame);
       console.log("STUDIO_R4B_DIRECT_GPU_CANVAS_PASS",JSON.stringify({colours,uniformBytes:64,ms1,ms10,ms100,deviceLoss:true,autoFallback:true,unavailableAdapter:true,realRetry:true,singleMode:true}));
 
+
+      // A4c is another revision in the existing viewer, not a second UI.
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_curved_a4b"));
+      assert.equal(await canvas.getAttribute("data-revision"),"mars27_curved_a4b");
+      assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"AUTONOMOUS");
+      assert.equal(await gallery.locator("#gallery-directory").isDisabled(),true);
+      assert.equal(await gallery.locator("#gallery-export").isDisabled(),true);
+      assert.equal(await gallery.locator("#gallery-micro").isDisabled(),true);
+      assert.equal(await gallery.locator("#gallery-compare").isDisabled(),true);
+      assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
+      const seatStart=await digestFrame();
+      const seatColors=await canvas.evaluate(c=>{const d=c.getContext("2d").getImageData(0,0,c.width,c.height).data,s=new Set();for(let i=0;i<d.length;i+=4)s.add(d[i]+","+d[i+1]+","+d[i+2]);return s.size});
+      assert.ok(seatColors>30,"A4b autonomous colors");
+      await change(()=>gallery.locator("#gallery-10x").click());
+      assert.equal(await canvas.getAttribute("data-zoom"),"10");
+      assert.notEqual(await digestFrame(),seatStart);
+      await change(()=>gallery.locator("#gallery-100x").click());
+      assert.equal(await canvas.getAttribute("data-zoom"),"100");
+      await change(()=>gallery.locator("#gallery-reset").click());
+      assert.equal(await digestFrame(),seatStart);
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+      assert.equal(await digestFrame(),startFrame);
+      assert.equal(await gallery.locator("#gallery-directory").isDisabled(),false);
+      console.log("STUDIO_A4C_AUTONOMOUS_SEAT_PASS",JSON.stringify({colors:seatColors,sourceIndependent:true,sharedViewer:true,exportDisabled:true}));
+
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
       const nativeReport=JSON.parse(await g1Save(g1Page,'#downloads button:text-is("report.json")'));

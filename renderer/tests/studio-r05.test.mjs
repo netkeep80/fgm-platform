@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -310,4 +310,35 @@ test("R4a MARS27 micro preview changes true ray depth, preserves macro and sourc
   const colored=renderMarsMicro(image,fit,yaw,pitch,100,40,30,p);
   assert.ok(colored.counts.sourceBase>0);assert.equal(colored.counts.OBSERVED??0,0);
   assert.notDeepEqual(colored.data,b.data);
+});
+
+
+test("A4c autonomous color matches independent A4b source-grid render without observations",()=>{
+  const rotate=(v,k,point)=>{let [x,y,z]=v;const [px,py]=point?[11.75,11.8125]:[0,0];for(let i=0;i<k;i++)[x,y]=[px-(y-py),py+(x-px)];return [x,y,z]};
+  const rows=[];
+  for(const k of [0,1,3,2]){
+    let counts={HIT:0,MISS:0,UNRESOLVED:0},hash=2166136261;
+    for(let y=0;y<40;y++)for(let x=0;x<32;x++){
+      const u=x+.5-16,v=y+.5-20,h=seatResearchRay(rotate([128,128-u,128-u/2-v],(4-k)%4,true),rotate([-1,-1,-1],(4-k)%4,false));
+      counts[h.status]++;
+      const rgb=new Uint8ClampedArray(h.rgb??(h.status==="MISS"?[18,27,40]:[212,156,79]));
+      for(const b of rgb)hash=Math.imul(hash^b,16777619)>>>0;
+    }
+    rows.push([counts.HIT,counts.MISS,counts.UNRESOLVED,hash]);
+  }
+  assert.deepEqual(rows,[[431,849,0,719193603],[446,832,2,2680705673],[374,905,1,3891664549],[379,901,0,3575719039]]);
+  const a=seatResearchRay([11-5.75*.8,12,40],[0,0,-1]);
+  assert.equal(a.status,"HIT");assert.equal(a.owner,"upright");assert.ok(Math.abs(a.t-17.75)<1e-9);
+  const inner=seatResearchRay([11,12,18],[-1,0,0]);
+  assert.equal(inner.status,"HIT");assert.equal(inner.owner,"upright");assert.ok(Math.abs(inner.t-5.75*.65)<1e-9);
+  assert.equal(seatResearchRay([11,12,40],[0,0,-1]).owner,"upper_plate");
+  assert.equal(seatResearchRay([11,12,40],[0,0,0]).status,"UNRESOLVED");
+  for(const yaw of [0,Math.PI/4,Math.PI/2,Math.PI,3*Math.PI/2])for(const zoom of [1,10,100]){
+    const f=renderSeatResearch(yaw,.6,zoom,64,48);
+    assert.equal(Object.values(f.counts).slice(0,3).reduce((a,b)=>a+b),64*48);
+    assert.equal(f.data.length,64*48*4);
+    assert.deepEqual(f.data,renderSeatResearch(yaw,.6,zoom,64,48).data);
+  }
+  const fit=seatResearchFit();fit.shapes[3].half[0]=1;
+  assert.equal(seatResearchFit().shapes[3].half[0],5.75);
 });
