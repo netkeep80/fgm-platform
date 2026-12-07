@@ -5,6 +5,7 @@
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <set>
 #include <string>
 #include <vector>
@@ -116,6 +117,56 @@ Mask mask(const Json& x){
     m.offset=number(x["offset"],-256,256);m.width=number(x["width"],.25,64);
     return m;
 }
+// A8-C1: bounded C1 value noise in local coordinates; unsigned modulo 2^32.
+std::uint32_t lattice_hash(std::int32_t x,std::int32_t y,std::int32_t z,std::uint32_t seed){
+    std::uint32_t h=seed^(static_cast<std::uint32_t>(x)*0x9e3779b9u)^
+        (static_cast<std::uint32_t>(y)*0x85ebca6bu)^(static_cast<std::uint32_t>(z)*0xc2b2ae35u);
+    h=(h^(h>>16))*0x7feb352du;h=(h^(h>>15))*0x846ca68bu;return h^(h>>16);
+}
+double noise(const Point& p,std::uint32_t seed){
+    std::array<std::int32_t,3> cell{};Point u{};
+    for(std::size_t i=0;i<3;++i){
+        need(std::isfinite(p[i])&&std::abs(p[i])<=163840);
+        cell[i]=static_cast<std::int32_t>(std::floor(p[i]));
+        const double t=p[i]-cell[i];u[i]=t*t*(3-2*t);
+    }
+    double v=0;
+    for(unsigned k=0;k<8;++k){
+        const unsigned x=k&1u,y=(k>>1)&1u,z=(k>>2)&1u;
+        const double a=2.0*static_cast<double>(lattice_hash(cell[0]+static_cast<int>(x),
+            cell[1]+static_cast<int>(y),cell[2]+static_cast<int>(z),seed)>>8)/16777215.0-1;
+        v+=a*(x?u[0]:1-u[0])*(y?u[1]:1-u[1])*(z?u[2]:1-u[2]);
+    }
+    return v;
+}
+struct Relief {
+    Point anchor{};double unit{1},frequency{1},amplitude{},decay{.25};
+    std::vector<std::uint32_t> seeds;
+    double value(const Point& q) const{
+        double v=0,a=amplitude,f=frequency/unit;
+        for(const auto seed:seeds){
+            if(a!=0)v+=a*noise({(q[0]-anchor[0])*f,(q[1]-anchor[1])*f,(q[2]-anchor[2])*f},seed);
+            a*=decay;f*=2;
+        }
+        return v;
+    }
+};
+Relief relief(const Json& x,double feature){
+    Relief h;if(x.is_null())return h;
+    fields(x,{"anchor","unit","frequency","amplitude","decay","octaves","seeds"});
+    h.anchor=vector(x["anchor"],-64,64);h.unit=number(x["unit"],.25,64);
+    h.frequency=number(x["frequency"],1,8);h.amplitude=number(x["amplitude"],0,.125);
+    h.decay=number(x["decay"],0,.25);need(h.decay>0);
+    need(x["octaves"].is_number_integer());
+    const double n=number(x["octaves"],0,4);
+    need(x["seeds"].is_array()&&x["seeds"].size()==static_cast<std::size_t>(n));
+    double a=h.amplitude,A=0;
+    for(const auto& seed:x["seeds"]){
+        need(seed.is_number_integer());h.seeds.push_back(static_cast<std::uint32_t>(number(seed,0,4294967295.0)));
+        A+=a;a*=h.decay;
+    }
+    need(A<=.05*feature);return h;
+}
 }
 fgm::VolumeSampler prepare_analytic_relief(const fgm::VolumeDescriptor& d,std::string_view bytes){
     need(d.format=="analytic_relief_v1"&&!bytes.empty()&&bytes.size()<=4096&&
@@ -132,18 +183,19 @@ fgm::VolumeSampler prepare_analytic_relief(const fgm::VolumeDescriptor& d,std::s
             return true;
         });
     }catch(const Json::exception&){throw fgm::Error("E_ANALYTIC_RELIEF");}
-    fields(x,{"primitive","rounding","mask","relief","feature_min"});need(x["relief"].is_null());
+    fields(x,{"primitive","rounding","mask","relief","feature_min"});
     double known_feature=0;const auto p=primitive(x["primitive"],known_feature);const auto m=mask(x["mask"]);
     const double feature=number(x["feature_min"],0,128);need(feature>0&&feature<=known_feature);
     fields(x["rounding"],{"width"});const double width=number(x["rounding"]["width"],0,.5);need(width<=.1*feature);
-    return [p,m,width](const Point& point){
+    const auto h=relief(x["relief"],feature);
+    return [p,m,width,h](const Point& point){
         need(std::ranges::all_of(point,[](double v){return std::isfinite(v)&&std::abs(v)<=512;}));
         const Point q{point[0]-p.center[0],point[1]-p.center[1],point[2]-p.center[2]};
         const auto c=p.constraints(q);
         const double f0=*std::max_element(c.f.begin(),c.f.begin()+static_cast<std::ptrdiff_t>(c.n));
         const double blend=m.value(q);
-        if(width==0||blend==0)return f0;
-        const double result=f0+blend*(rounded(c,width,f0)-f0);
+        if(blend==0)return f0;
+        const double result=f0+blend*(rounded(c,width,f0)-f0-h.value(q));
         need(std::isfinite(result));return result;
     };
 }

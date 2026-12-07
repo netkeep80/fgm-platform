@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -992,4 +992,86 @@ test("A8-B3a bounded rounded rays: real depth, conservative order and regular no
   console.log("STUDIO_A8B3A_OBLIQUE_PASS",JSON.stringify({checked:640,hits:obliqueHits,misses:obliqueMisses,
     unresolved:obliqueUnresolved,maxDepth:maxOblique,p50:work[Math.floor(work.length*.5)],
     p95:work[Math.floor(work.length*.95)],maxWork:work.at(-1),shapeResults}));
+});
+
+
+test("A8-C1 deterministic geometric displacement, gradients and seed binding",async()=>{
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const seeds=await deriveReliefSeeds("0".repeat(64),"upper_plate",4);
+  assert.deepEqual(seeds,[320735348,2632329458,764881088,3320803997]);
+  const h={anchor:[.125,-.375,.5],unit:1,frequency:3,amplitude:.04,decay:.25,octaves:4,seeds};
+  const shape={primitive:{kind:"box",center:[0,0,0],half:[1,1,1]},rounding:{width:.125},mask:{kind:"halfspace",normal:[1,0,0],offset:-.4,width:1},feature_min:2,relief:h};
+  const prepare=async x=>{const text=canonical(x);return prepareAnalyticReliefResource({format:"analytic_relief_v1",sha256:hash(text)},text);};
+  const full=await prepare(shape),repeat=await prepare(shape),base=await prepare({...shape,relief:null});
+  const other=await prepare({...shape,relief:{...h,seeds:await deriveReliefSeeds("1".repeat(64),"upper_plate",4)}});
+  const prefix=await Promise.all(Array.from({length:5},(_,k)=>prepare({...shape,relief:{...h,octaves:k,seeds:seeds.slice(0,k)}})));
+  const moved=await prepare({...shape,primitive:{...shape.primitive,center:[10,0,0]}});
+  let changed=0,protectedCount=0,maxGrad=0,regular=0,maxTail=0,signChanges=0;
+  for(let i=0;i<16;i++)for(let j=0;j<16;j++)for(let k=0;k<8;k++){
+    const p=[(i-7.31)*.17,(j-7.17)*.16,(k-3.23)*.3],v=full(p),b=base(p);
+    assert.deepEqual(v,repeat(p));
+    assert.ok(Math.abs(v.value-moved([p[0]+10,p[1],p[2]]).value)<1e-12);
+    if(p[0]<=-.4){assert.deepEqual(v,b);protectedCount++;}
+    else if(Math.abs(v.value-other(p).value)>1e-7)changed++;
+    if((v.value<0)!==(b.value<0))signChanges++;
+    for(let n=0;n<=4;n++){
+      const q=prefix[n](p),tail=.04*.25**n*(1-.25**(4-n))/.75;
+      const gradTail=3*Math.sqrt(3)*.04*3*Array.from({length:4-n},(_,i)=>.5**(i+n)).reduce((a,b)=>a+b,0)+1.5*tail;
+      assert.ok(Math.abs(v.value-q.value)<=tail+1e-12);
+      if(v.gradient&&q.gradient)assert.ok(Math.hypot(...v.gradient.map((x,i)=>x-q.gradient[i]))<=gradTail+1e-12);
+      if(tail>0)maxTail=Math.max(maxTail,Math.abs(v.value-q.value)/tail);
+    }
+    if(v.gradient){
+      const eps=1e-6,d=[0,1,2].map(axis=>{const l=p.slice(),r=p.slice();l[axis]-=eps;r[axis]+=eps;return (full(r).value-full(l).value)/(2*eps);});
+      const e=Math.hypot(...v.gradient.map((x,i)=>x-d[i]));assert.ok(e<1e-5,JSON.stringify({p,e}));maxGrad=Math.max(maxGrad,e);regular++;
+    }
+  }
+  assert.ok(changed>1000&&protectedCount>500&&regular>1900&&signChanges>0);
+  // On a planar face the sign of the field at the old surface changes with h.
+  let inward=0,outward=0;
+  for(let i=0;i<25;i++)for(let j=0;j<25;j++){
+    const p=[1,(i-12)*.06,(j-12)*.06];assert.equal(base(p).value,0);
+    const v=full(p).value;if(v>1e-6)inward++;if(v< -1e-6)outward++;
+  }
+  assert.ok(inward>50&&outward>50);
+  // On this central patch the face is isolated by >r throughout [.94,1.06],
+  // mask=1, and |dh/dx|<=3*.04*3*(1+.5+.25+.125)=.675<1.
+  // Hence a unique actual surface root lies in the bracket.
+  let minShift=Infinity,maxShift=-Infinity,minSlope=Infinity,roots=0;
+  for(let i=0;i<25;i++)for(let j=0;j<25;j++){
+    const y=(i-12)*.06,z=(j-12)*.06;
+    let lo=.94,hi=1.06;
+    assert.ok(full([lo,y,z]).value<0&&full([hi,y,z]).value>0);
+    for(let k=0;k<40;k++){const mid=(lo+hi)/2;if(full([mid,y,z]).value<0)lo=mid;else hi=mid;}
+    const x=(lo+hi)/2,v=full([x,y,z]);assert.ok(Math.abs(v.value)<1e-12&&v.gradient&&v.gradient[0]>=.325-1e-12);
+    minSlope=Math.min(minSlope,v.gradient[0]);minShift=Math.min(minShift,x-1);maxShift=Math.max(maxShift,x-1);roots++;
+  }
+  assert.ok(minShift<-.01&&maxShift>.01);
+  const zero=await prepare({...shape,relief:{...h,amplitude:0}});
+  for(const p of [[1,.2,.3],[-1,.1,.2],[0,0,0],[.4,.5,.6]])assert.deepEqual(zero(p),base(p));
+  const invalid=[{...h,octaves:5},{...h,octaves:3},{...h,seeds:[0,1,-1,2]},
+    {...h,seeds:[0,1,.5,2]},{...h,seeds:[0,1,4294967296,2]},{...h,unit:0},
+    {...h,decay:0},{...h,frequency:9},{...h,anchor:[65,0,0]},{...h,amplitude:.125}];
+  for(const relief of invalid)await assert.rejects(()=>prepare({...shape,relief}),/E_ANALYTIC_RELIEF/);
+  console.log("STUDIO_A8C1_SURFACE_ROOT_PASS",JSON.stringify({roots,minShift,maxShift,minSlope,negative:invalid.length,zeroExact:true}));
+  // Bind the resource to the actual model seed and stable part, without
+  // requiring its own digest in generation.resources.
+  const text=await buildCurrentSeatBundle(),env=JSON.parse(text),p=JSON.parse(env.package),app=JSON.parse(env.appearance);
+  p.generation.resources={parent:hash(text)};p.model.seed=deriveSeed(p,"model");
+  const stem=p.model.contributions.find(c=>c.id==="stem"),good={...shape,relief:{...h,seeds:await deriveReliefSeeds(p.model.seed,"stem",4)}};
+  function bundle(resource){
+    const b=structuredClone(env),pkg=structuredClone(p),appearance=structuredClone(app);
+    const c=pkg.model.contributions.find(c=>c.id==="stem"),raw=canonical(resource),digest=hash(raw);
+    pkg.model.volumes.relief={format:"analytic_relief_v1",sha256:digest};b.resources[digest]=raw;
+    c.field.program={version:"fgm-0",nodes:[{id:"body",op:"volume",source:"relief"}],root:"body"};
+    appearance.model=identifyPackage(pkg).model;b.package=serializePackage(pkg).toString("utf8");
+    b.appearance=canonical(appearance);b.appearance_sha256=hash(b.appearance);return canonical(b);
+  }
+  const valid=bundle(good),opened=await openSeatResearchBundle(valid);
+  assert.notEqual(opened.model,(await openSeatResearchBundle(text)).model);
+  await assert.rejects(()=>admitAnalyticBundle(valid),/E_ANALYTIC_SUBSET/);
+  await assert.rejects(()=>openSeatResearchBundle(bundle({...good,relief:{...good.relief,seeds}})),/E_SEAT_BUNDLE/);
+  console.log("STUDIO_A8C1_RELIEF_PASS",JSON.stringify({checked:2048,changed,protectedCount,regular,maxGrad,maxTail,signChanges,inward,outward,seedBinding:true,viewerReject:true}));
 });

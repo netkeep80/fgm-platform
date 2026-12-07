@@ -273,4 +273,51 @@ try{
   const wrong=packageFor(hash(good));wrong.model.volumes.surface.format="wrong";reject(good,wrong);
   console.log("A8B1_NATIVE_ROUNDED_PASS",JSON.stringify({checked,changed,protectedCount,occupied,nearZero:ambiguous,maxError,negative:bad.length+2,results}));
   console.log("A8B2_NATIVE_BROWSER_FIELD_PASS",JSON.stringify({checked,maxBrowserField}));
+
+  // C1 independent BigInt lattice oracle. Keep B1 witnesses untouched.
+  const hash32=(x,y,z,seed)=>{
+    const mask=0xffffffffn;
+    let v=(BigInt(seed)^(BigInt(x)*0x9e3779b9n)^(BigInt(y)*0x85ebca6bn)^(BigInt(z)*0xc2b2ae35n))&mask;
+    v=((v^(v>>16n))*0x7feb352dn)&mask;v=((v^(v>>15n))*0x846ca68bn)&mask;
+    return Number((v^(v>>16n))&mask);
+  };
+  function displacement(q,h){
+    let out=0,a=h.amplitude,f=h.frequency/h.unit;
+    for(const seed of h.seeds){
+      const p=q.map((v,i)=>(v-h.anchor[i])*f),cell=p.map(Math.floor),u=p.map((v,i)=>{const t=v-cell[i];return 3*t*t-2*t*t*t;});
+      // Nested linear interpolation rather than the implementation's sum.
+      const v=(x,y,z)=>2*Math.floor(hash32(cell[0]+x,cell[1]+y,cell[2]+z,seed)/256)/16777215-1;
+      const lerp=(a,b,t)=>a+(b-a)*t;
+      const z=Array.from({length:2},(_,z)=>lerp(lerp(v(0,0,z),v(1,0,z),u[0]),lerp(v(0,1,z),v(1,1,z),u[0]),u[1]));
+      out+=a*lerp(z[0],z[1],u[2]);a*=h.decay;f*=2;
+    }
+    return out;
+  }
+  const h={anchor:[.125,-.375,.5],unit:1,frequency:3,amplitude:.04,decay:.25,octaves:4,seeds:[320735348,2632329458,764881088,3320803997]};
+  const profiles=[{...variants[0],relief:h},{...variants[1],relief:h},{...variants[2],relief:h},
+    {...variants[4],relief:h},{...variants[5],relief:{...h,seeds:[0,1,4294967295,2147483648]}}];
+  let reliefChecked=0,reliefError=0,reliefChanged=0,reliefProtected=0,reliefSign=0;
+  for(const shape of profiles){
+    const source=canonical(shape),digest=hash(source),p=packageFor(digest),evalField=await prepareAnalyticReliefResource(p.model.volumes.surface,source);
+    writeFileSync(path,serializePackage(p));writeFileSync(sourcePath,source);
+    const rows=run().trim().split(/\r?\n/);assert.equal(rows.length,grid.length);
+    assert.deepEqual(rows,run("--reverse").trim().split(/\r?\n/).reverse());
+    for(let i=0;i<grid.length;i++){
+      const point=grid[i],q=point.map((v,j)=>v-shape.primitive.center[j]),m=shape.mask;
+      const u=m.kind==="all"?1:Math.max(0,Math.min(1,(q.reduce((a,x,j)=>a+x*m.normal[j],0)-m.offset)/m.width));
+      const b=oracle(shape,point),want=b-u*u*(3-2*u)*displacement(q,shape.relief),actual=Number(rows[i].split("\t")[1]),js=evalField(point).value;
+      const e=Math.max(Math.abs(actual-want),Math.abs(js-want));reliefError=Math.max(reliefError,e);
+      assert.ok(e<1e-11,JSON.stringify({i,actual,js,want}));
+      if(u===0){assert.equal(actual,b);assert.equal(js,b);reliefProtected++;}
+      if(Math.abs(actual-b)>1e-7)reliefChanged++;
+      if(Math.abs(b)>1e-9&&Math.abs(actual)>1e-9&&(b<0)!==(actual<0))reliefSign++;
+      reliefChecked++;
+    }
+  }
+  assert.ok(reliefChanged>40000&&reliefProtected>1000&&reliefSign>0);
+  const reliefBad=[{...h,octaves:5},{...h,octaves:3},{...h,decay:0},{...h,decay:.3},
+    {...h,seeds:[0,1,-1,2]},{...h,seeds:[0,1,4294967296,2]},{...h,seeds:[0,1,.5,2]},
+    {...h,unit:0},{...h,frequency:9},{...h,amplitude:.125,decay:.25},{...h,anchor:[65,0,0]}];
+  for(const x of reliefBad)reject(canonical({...variants[4],relief:x}));
+  console.log("A8C1_NATIVE_RELIEF_PASS",JSON.stringify({checked:reliefChecked,maxError:reliefError,changed:reliefChanged,protected:reliefProtected,signChanges:reliefSign,negative:reliefBad.length}));
 }finally{rmSync(reliefDir,{recursive:true,force:true})}
