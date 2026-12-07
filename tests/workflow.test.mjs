@@ -178,3 +178,16 @@ test("negative: Studio presentation lane cannot silently revert to the offscreen
   writeFileSync(p,w.replace(command,"node tests/studio-s2a.browser.mjs build/pages-studio --catalog"));
   assert.throws(()=>checkWorkflow(tmp),/E_FGMP_GUARD_PIN/);
 }));
+
+for(const [label,step,key,value] of [
+  ["primary upload static","Upload exactly the admitted site","name","github-pages"],
+  ["primary deploy stale","Deploy admitted Platform site","artifact_name","github-pages"],
+  ["fallback upload static","Upload authenticated fallback after failed publication","name","github-pages-fallback"],
+  ["fallback deploy stale","Restore the prior verified Platform site","artifact_name","github-pages-fallback"],
+  ["fallback deploy wrong archive","Restore the prior verified Platform site","artifact_name","github-pages-$"+"{{ github.run_attempt }}"]
+])test("negative Pages attempt identity: "+label,()=>temporary(tmp=>{
+  const path=join(tmp,".github/workflows/platform.yml"),w=parse(readFileSync(path,"utf8"));
+  w.jobs.release.steps.find(s=>s.name===step).with[key]=value;
+  writeFileSync(path,stringify(w));
+  assert.throws(()=>checkWorkflow(tmp),/E_FGMP_GUARD_PIN/);
+}));
