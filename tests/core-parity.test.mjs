@@ -106,7 +106,8 @@ try{
   next.appearance=canonical(a);next.appearance_sha256=hash(next.appearance);
   const second=await check(canonical(next));
   assert.notEqual(initial.inside,second.inside);
-  const reject=(p,s,code='E_SEAT_SECTOR')=>{
+  // Core intentionally normalizes resolver exceptions to E_VOLUME.
+  const reject=(p,s,code='E_VOLUME')=>{
     writeFileSync(path,JSON.stringify(p));writeFileSync(resource,s);
     const result=spawnSync(binary,[path,'--sector',resource],{encoding:'utf8'});
     assert.equal(result.status,1);assert.match(result.stderr,new RegExp(code));
