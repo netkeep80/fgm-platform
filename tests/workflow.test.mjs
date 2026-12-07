@@ -170,3 +170,11 @@ for(const [name,path,append,code]of [
   writeFileSync(p,(path.endsWith('CMakeLists.txt')?readFileSync(p,'utf8'):'')+append);
   assert.throws(()=>checkWorkflow(tmp),new RegExp('E_FGMP_'+code));
 }));
+
+test("negative: Studio presentation lane cannot silently revert to the offscreen-only environment",()=>temporary(tmp=>{
+  const p=join(tmp,".github/workflows/platform.yml");
+  const w=readFileSync(p,"utf8"),command="FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog";
+  assert.ok(w.includes(command));
+  writeFileSync(p,w.replace(command,"node tests/studio-s2a.browser.mjs build/pages-studio --catalog"));
+  assert.throws(()=>checkWorkflow(tmp),/E_FGMP_GUARD_PIN/);
+}));

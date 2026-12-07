@@ -159,7 +159,7 @@ function checkWorkflowGate(workflow) {
     "node --test tests/browser.test.mjs tests/renderer-session.browser.mjs",
     "node tests/renderer-session-wasm.browser.mjs build/pages-studio",
     "node tests/renderer-depth-oracle.browser.mjs",
-    "node tests/studio-s2a.browser.mjs build/pages-studio --catalog",
+    "FGM_WEBGPU_PRESENTATION=1 xvfb-run -a node tests/studio-s2a.browser.mjs build/pages-studio --catalog",
     "node tests/whole-novel-views.browser.mjs build/pages-studio",
     "node tests/r07-fitted-surface.browser.mjs build/pages-studio ../build/gpu/regenerator",
     "STUDIO_REVIEW_SITE=build/pages-studio node --test tests/studio-pages-live.test.mjs",
