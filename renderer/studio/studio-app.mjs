@@ -1,6 +1,6 @@
 // R02/R03/R04/R05/R06/C05 execute in pinned WASM.
 import { syntheticFixture } from "./synthetic.mjs";
-import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage, paintMarsMicro, createMarsMicroGpu, seatResearchRevision, buildSeatResearchBundle, currentSeatRevision, buildCurrentSeatBundle, createAnalyticGalleryGpu, admitAnalyticBundle, readAnalyticBundleBytes, paintAnalyticPacket, analyticBundleLimit } from "./r05-view.mjs";
+import { paintR05, sha256, verifyR05Observation, fitTreeOptical, opticalTreePackage, paintTreeComparison, paintTreeOptical, surfaceComparison, surfaceRecipe, paintSurfaceComparison, paintObservedOptical, agentShapes, fitAgentPrototype, publishedPrototypes, galleryPan, agentPrototypePackage, paintMarsMicro, createMarsMicroGpu, seatResearchRevision, buildSeatResearchBundle, currentSeatRevision, buildCurrentSeatBundle, reliefSeatRevision, buildReliefSeatBundle, createAnalyticGalleryGpu, admitAnalyticBundle, readAnalyticBundleBytes, paintAnalyticPacket, analyticBundleLimit } from "./r05-view.mjs";
 import { indexGameFolder, resolveFile, mapRoutePresence, catalogElementKey, ElementSpritePicker, verifyCatalogThumbnails, paintCatalogSprite } from "./ufo-catalog.mjs";
 const CORE = "ba91a5e96d9f4f9580c9b2e9a9460b97acb7f01b";
 const MAX = 4 * 1024 * 1024, CHUNK = 16384;
@@ -2696,7 +2696,8 @@ u6Node("project-apply").addEventListener("click",()=>{
   const experimentNote="Экспериментальная геометрия и цвет. Сравнение и экспорт относятся к R1.";
   const current={label:"U_WALL02 №27–30 — сидение",revisionLabel:"Актуальная реконструкция",prototype:{revision:currentSeatRevision},research:true,builder:buildCurrentSeatBundle};
   const previous={label:"Сидение",revisionLabel:"A4b · архив",prototype:{revision:seatResearchRevision},research:true,builder:buildSeatResearchBundle,archived:true};
-  const galleryEntries=[current,...publishedPrototypes.map(p=>({...p,archived:true})),previous],registry=new Map();
+  const reliefExample={label:"U_WALL02 №27–30 — сидение",revisionLabel:"A8 · гипотеза микрорельефа",prototype:{revision:reliefSeatRevision},research:true,builder:buildReliefSeatBundle};
+  const galleryEntries=[current,reliefExample,...publishedPrototypes.map(p=>({...p,archived:true})),previous],registry=new Map();
   const importer=$("gallery-import"),importStatus=$("gallery-import-status"),exporter=$("gallery-export"),archive=$("gallery-archive");
   let importEpoch=0;
   function addOption(item){select.add(new Option(item.label+" · "+item.revisionLabel,item.prototype.revision))}
@@ -2723,7 +2724,7 @@ u6Node("project-apply").addEventListener("click",()=>{
     try{
       if(file.size>analyticBundleLimit)throw Error("E_ANALYTIC_BUNDLE_SIZE");
       const admitted=await readAnalyticBundleBytes(new Uint8Array(await file.arrayBuffer()));
-      await Promise.all([ensureBuiltIn(current),ensureBuiltIn(previous)]);
+      await Promise.all([ensureBuiltIn(current),ensureBuiltIn(previous),ensureBuiltIn(reliefExample)]);
       if(token!==importEpoch)return;
       let item=registry.get(admitted.digest);
       const duplicate=Boolean(item);
@@ -2738,10 +2739,10 @@ u6Node("project-apply").addEventListener("click",()=>{
       importStatus.dataset.state="READY";importStatus.textContent=duplicate?"Комплект уже в библиотеке.":"Комплект загружен в текущий сеанс.";
     }catch(error){if(token===importEpoch){importStatus.dataset.state="ERROR";importStatus.textContent="Импорт отклонён: "+error.message}}
   });
-  function researchGeometry(){const p=entry.admitted.packet;return p.geometry??p}
+  function researchGeometry(){const p=entry.admitted.packet;return p.rounded?.geometry??p.geometry??p}
   function researchDescription(){
     const p=entry.admitted.packet;
-    return (p.geometry?"Скруглённая геометрия · ":"")+(researchGeometry().stride===112?"Процедурная окраска":"Автономная окраска");
+    return (p.rounded?"Скруглённая геометрия · Геометрический микрорельеф (гипотеза) · ":p.geometry?"Скруглённая геометрия · ":"")+(researchGeometry().stride===112?"Процедурная окраска":"Автономная окраска");
   }
   function showCpu(){gpuCanvas.hidden=true;canvas.hidden=false}
   function stopGpu(){gpuGeneration++;gpu?.dispose();gpu=null;showCpu()}
@@ -2754,7 +2755,7 @@ u6Node("project-apply").addEventListener("click",()=>{
   async function drawGpu(token,detail,cancelled){
     if(gpuBusy)return;
     gpuBusy=true;const generation=gpuGeneration,research=Boolean(entry.research);
-    const note=research?researchDescription()+" · микрорельеф ещё не реализован.":experimentNote;
+    const note=research?researchDescription()+".":experimentNote;
     detail.hidden=false;exportState();
     detail.textContent=note;
     renderInfo.textContent="WebGPU · вычисляется кадр";
@@ -2784,7 +2785,7 @@ u6Node("project-apply").addEventListener("click",()=>{
       detail.textContent=note+" Янтарный цвет — неопределённость."+(research?" Цвет непросмотренных поверхностей определяется профилем.":"");
       renderInfo.textContent="WebGPU · "+(adapter.fallback?"программный адаптер":(adapter.vendor||"адаптер"))+
         (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.ms.toFixed(1)+" мс";
-      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry),backend:"webgpu",frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
+      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
     }catch(error){
       if(!cancelled()){
         gpuFallback(error.message);
@@ -2820,9 +2821,9 @@ u6Node("project-apply").addEventListener("click",()=>{
       if(entry.research){
         const counts=paintAnalyticPacket(ctx,entry.admitted.packet,yaw,pitch,zoom,pan);
         canvas.dataset.backend="cpu";detail.hidden=false;
-        detail.textContent=(gpuFailure?"GPU недоступен — используется CPU. ":"")+researchDescription()+"; янтарный — неопределённость. Микрорельеф ещё не реализован.";
+        detail.textContent=(gpuFailure?"GPU недоступен — используется CPU. ":"")+researchDescription()+"; янтарный — неопределённость.";
         renderInfo.textContent="CPU · исследовательская модель"+(gpuFailure?" · причина: "+gpuFailure:"");
-        $("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry),...counts},null,2);
+        $("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),...counts},null,2);
       }else if(mode==="compare"&&image){paintSurfaceComparison(ctx,image,fit,comparison);}
       else paintObservedOptical(ctx,mode==="origin"?image:null,fit,yaw,pitch,zoom,mode==="origin",pan);
     }

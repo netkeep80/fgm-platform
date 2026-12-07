@@ -513,16 +513,16 @@ try{
       const latest=gallery.locator("#gallery-gpu-preview");
       const waitLatest=()=>gallery.waitForFunction(()=>document.querySelector("#gallery-gpu-preview").dataset.revision==="mars27_motifs_a7b1"&&document.querySelector("#gallery-gpu-preview").dataset.state==="READY",null,{timeout:60000});
       await waitLatest();
-      assert.equal(await latest.isVisible(),true);assert.equal(await gallery.locator("#gallery-select option").count(),1);
+      assert.equal(await latest.isVisible(),true);assert.equal(await gallery.locator("#gallery-select option").count(),2);
       assert.equal(await gallery.locator("#gallery-micro").isVisible(),false);assert.equal(await gallery.locator("#gallery-source-input").isVisible(),false);
       const currentFrame=await latest.screenshot();
       await gallery.locator("#model-gallery details summary").click();
       const exact=await g1Save(gallery,"#gallery-export");assert.equal(createHash("sha256").update(exact).digest("hex"),"23cc5c7f1e5d9e44982fa4556816d7c992bd9b7a38e280c4a37b73cc32d495b2");
       await gallery.locator("#gallery-archive").check();
-      assert.equal(await gallery.locator("#gallery-select option").count(),3);
+      assert.equal(await gallery.locator("#gallery-select option").count(),4);
       await gallery.locator("#gallery-select").selectOption("mars27_r1");await waitFrame(0);
       await gallery.locator("#gallery-archive").uncheck();await waitLatest();
-      assert.equal(await gallery.locator("#gallery-select option").count(),1);
+      assert.equal(await gallery.locator("#gallery-select option").count(),2);
       assert.deepEqual(await latest.screenshot(),currentFrame);
       console.log("STUDIO_CURRENT_GALLERY_PASS",{oneCurrent:true,archiveReturn:true,exactExport:true});
       const roundedResource=await gallery.evaluate(async()=>{
@@ -938,6 +938,34 @@ try{
       }
 
 
+      // A8: same viewer admits a generic derived bundle, not a seat-specific renderer.
+      {
+        const derived=await gallery.evaluate(async text=>{
+          const {deriveAnalyticReliefBundle}=await import("/r05-view.mjs");
+          const a=await deriveAnalyticReliefBundle(text),b=await deriveAnalyticReliefBundle(text);
+          if(a!==b)throw Error("A8_DERIVATION_NONDETERMINISTIC");return a;
+        },imported.toString("utf8"));
+        const bytes=Buffer.from(derived),id="import_"+hash(bytes);
+        await changeGpu(()=>upload(bytes,"generic-relief.json"));
+        assert.equal(await gpuCanvas.getAttribute("data-revision"),id);
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
+        const first=await gpuCanvas.screenshot();assert.notDeepEqual(first,customGpu);
+        await changeGpu(()=>gallery.locator("#gallery-100x").click());
+        assert.equal(await gpuCanvas.getAttribute("data-zoom"),"100");
+        await changeGpu(()=>gallery.locator("#gallery-reset").click());
+        assert.deepEqual(await gpuCanvas.screenshot(),first);
+        await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),bytes);await summary.click();
+        await change(()=>chooseBackend("cpu"));
+        assert.equal(await canvas.getAttribute("data-backend"),"cpu");
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
+        await changeGpu(()=>chooseBackend("auto"));assert.deepEqual(await gpuCanvas.screenshot(),first);
+        await changeGpu(()=>gallery.locator("#gallery-select").selectOption("mars27_relief_a8"));
+        assert.equal(await gpuCanvas.getAttribute("data-revision"),"mars27_relief_a8");
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
+        await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+        console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
+      }
+
       // A7a: materialized constructive data is imported through the same viewer.
       const detail=await gallery.evaluate(async()=>{
         const {buildSeatResearchBundle,admitAnalyticBundle,expandAnalyticDetail}=await import("/r05-view.mjs");
@@ -1057,7 +1085,7 @@ try{
       const analyticRays=await gallery.evaluate(({detailText,motifText})=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -1232,14 +1260,19 @@ try{
             output=buffer(count*64,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),
             read=buffer(count*64,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
           device.queue.writeBuffer(input,0,p.geometry.data);device.queue.writeBuffer(round,0,p.rounding);device.queue.writeBuffer(query,0,raw);
-          const bind=device.createBindGroup({layout:pipe.getBindGroupLayout(0),entries:[
-            {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:query}},{binding:2,resource:{buffer:output}},{binding:4,resource:{buffer:round}}]});
+          const entries=[{binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:query}},{binding:2,resource:{buffer:output}},{binding:4,resource:{buffer:round}}];
+          if(p.reliefData){
+            const relief=buffer(p.reliefData.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
+            device.queue.writeBuffer(relief,0,p.reliefData);entries.push({binding:5,resource:{buffer:relief}});
+          }
+          const bind=device.createBindGroup({layout:pipe.getBindGroupLayout(0),entries});
           const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(pipe);pass.setBindGroup(0,bind);
           pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();enc.copyBufferToBuffer(output,0,read,0,count*64);device.queue.submit([enc.finish()]);
           await read.mapAsync(GPUMapMode.READ);const result=new Float32Array(read.getMappedRange().slice(0));read.unmap();
           for(let i=0;i<count;i++){
             const q=raw.subarray(i*8,i*8+8),o=Array.from(q.subarray(0,3)),d=Array.from(q.subarray(4,7)),mag=Math.hypot(...d);
-            const want=traceRoundedAnalyticPacket(p,o,d,{budget:q[7]||256}),v=result.subarray(i*16,i*16+16),expected={MISS:0,HIT:1,UNRESOLVED:2}[want.status];
+            const want=p.reliefData?traceReliefAnalyticPacket({rounded:{geometry:p.geometry,rounding:p.rounding},reliefData:p.reliefData},o,d,{budget:q[7]||256}):
+              traceRoundedAnalyticPacket(p,o,d,{budget:q[7]||256}),v=result.subarray(i*16,i*16+16),expected={MISS:0,HIT:1,UNRESOLVED:2}[want.status];
             const fail=reason=>{throw Error("A8B3B "+reason+" "+JSON.stringify({i,o,d,want,actual:Array.from(v)}))};
             if(!Array.from(v).every(Number.isFinite)||![0,1,2].includes(v[0])||v[3]<0||v[3]>256)fail("status/work");
             if(strict&&v[0]!==expected)fail("strict status");
@@ -1330,8 +1363,10 @@ try{
       const roundedGrid={checked,gpuHits,gpuMisses,gpuUnknown,cpuUnknown,ambiguous,roundMaxDepth,roundMaxNormal,roundMaxRGB,roundMaxWork,
         pointCount,pointRegular,pointUnknown,maxPointField,maxPointNormal,budgetReject:true};
       // Compare the actual frame entry against its diagnostic ray kernel.
+      async function compareRoundedFrames(frameCases){
       let roundedPixels=0,roundedPixelMax=0;
-      for(const [p,code,pipe] of [[cases[0],roundedAnalyticFrameShader,roundPipe],[mr,roundedMotifFrameShader,motifRoundPipe]]){
+      const statuses=[0,0,0];
+      for(const [p,code,pipe] of frameCases){
         const m=device.createShaderModule({code});
         const errors=(await m.getCompilationInfo()).messages.filter(x=>x.type==="error");
         if(errors.length)throw Error("A8B3B2_FRAME "+errors.map(x=>x.message).join("\n"));
@@ -1352,7 +1387,13 @@ try{
               read=buffer(rowBytes*h,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
             tex=device.createTexture({size:[w,h],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
             device.queue.writeBuffer(model,0,p.geometry.data);device.queue.writeBuffer(round,0,p.rounding);device.queue.writeBuffer(uniform,0,params);
-            const input=device.createBindGroup({layout:fp.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:model}},{binding:4,resource:{buffer:round}}]});
+            const entries=[{binding:0,resource:{buffer:model}},{binding:4,resource:{buffer:round}}];
+            if(p.reliefData){
+              const relief=buffer(p.reliefData.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST);
+              device.queue.writeBuffer(relief,0,p.reliefData);
+              entries.push({binding:5,resource:{buffer:relief}});
+            }
+            const input=device.createBindGroup({layout:fp.getBindGroupLayout(0),entries});
             const camera=device.createBindGroup({layout:fp.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:tex.createView()}]});
             const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(fp);pass.setBindGroup(0,input);pass.setBindGroup(1,camera);
             pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
@@ -1360,6 +1401,7 @@ try{
             await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange());
             for(let y=0;y<h;y++)for(let x=0;x<w;x++){
               const i=y*w+x,a=expected.subarray(i*16,i*16+16);
+              statuses[a[0]]++;
               const rgba=a[0]===0?[18,27,40,255]:a[0]===2?[212,156,79,255]:[...Array.from(a.subarray(8,11),Math.round),255];
               for(let c=0;c<4;c++){
                 const e=Math.abs(raw[y*rowBytes+x*4+c]-rgba[c]);roundedPixelMax=Math.max(roundedPixelMax,e);
@@ -1371,9 +1413,111 @@ try{
           }finally{tex?.destroy();for(const buffer of buffers)buffer.destroy();}
         }
       }
-      roundedGrid.framePixels=roundedPixels;roundedGrid.frameMaxChannel=roundedPixelMax;
+      return {pixels:roundedPixels,maxChannel:roundedPixelMax,statuses};
+      }
+      const roundedFrame=await compareRoundedFrames([[cases[0],roundedAnalyticFrameShader,roundPipe],[mr,roundedMotifFrameShader,motifRoundPipe]]);
+      roundedGrid.framePixels=roundedFrame.pixels;roundedGrid.frameMaxChannel=roundedFrame.maxChannel;
       if(gpuHits<300||gpuMisses<1000||gpuUnknown>checked*.25||ambiguous>checked*.03)throw Error("A8B3B_COVERAGE "+JSON.stringify(roundedGrid));
-      return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,roundedGrid,adapter:adapter.info?.architecture};
+      // C2b.1. Same rounded ray harness; relief is a separate binding.
+      {
+        checked=0;gpuHits=0;gpuMisses=0;gpuUnknown=0;cpuUnknown=0;ambiguous=0;
+        roundMaxDepth=0;roundMaxNormal=0;roundMaxRGB=0;roundMaxWork=0;
+        const reliefPipe=await makePipe(reliefAnalyticRayShader),reliefMotifPipe=await makePipe(reliefMotifRayShader);
+        const withNoise=(p,seeds=[320735348,2632329458,764881088,3320803997],amp=.04)=>{
+          const words=new Uint32Array(p.geometry.ids.length*12),f=new Float32Array(words.buffer);
+          for(let i=0;i<p.geometry.ids.length;i++){
+            f.set([.125,-.375,.5,1,3,i===0?amp:0,.25],12*i);
+            words[12*i+7]=seeds.length;words.set(seeds,12*i+8);
+          }
+          return {...p,reliefData:words};
+        };
+        const reliefCases=cases.map(p=>withNoise(p));
+        for(const p of reliefCases){await runRounded(p,gridRays,reliefPipe);await runRounded(p,oblique,reliefPipe);}
+        const faceRays=[],edgeRays=[],protectedRays=[];
+        for(let i=0;i<15;i++)for(let j=0;j<15;j++){
+          faceRays.push([[3,(i-7)*.09,(j-7)*.09],[-1,0,0]]);
+          protectedRays.push([[-3,(i-7)*.09,(j-7)*.09],[1,0,0]]);
+        }
+        for(let i=0;i<12;i++)for(let j=0;j<12;j++)edgeRays.push([[1.002+i*.002,(j-5.5)*.11,3],[0,0,-1]]);
+        const first=await runRounded(reliefCases[0],faceRays,reliefPipe,true);
+        const repeated=await runRounded(reliefCases[0],faceRays,reliefPipe,true);
+        const second=await runRounded(withNoise(cases[0],[0,1,4294967295,2147483648]),faceRays,reliefPipe,true);
+        const sharp=await runRounded(cases[0],faceRays,roundPipe,true);
+        const edge=await runRounded(reliefCases[0],edgeRays,reliefPipe);
+        const guarded=await runRounded(reliefCases[3],protectedRays,reliefPipe,true);
+        let seedChanged=0,expanded=0,displaced=0;
+        for(let i=0;i<first.length;i+=16){
+          if(first[i]!==1||second[i]!==1||sharp[i]!==1)throw Error("A8C2B_FACE");
+          for(let j=0;j<16;j++)if(first[i+j]!==repeated[i+j])throw Error("A8C2B_REPEAT");
+          if(Math.abs(first[i+1]-second[i+1])>1e-4)seedChanged++;
+          if(Math.abs(first[i+1]-sharp[i+1])>1e-4)displaced++;
+          if(guarded[i]!==1||Math.abs(guarded[i+1]-2)>.001||Math.hypot(guarded[i+4]+1,guarded[i+5],guarded[i+6])>.001)throw Error("A8C2B_MASK");
+        }
+        for(let i=0;i<edge.length;i+=16)if(edge[i]===1)expanded++;
+        const zero=await runRounded(withNoise(cases[0],undefined,0),faceRays,reliefPipe,true);
+        for(let i=0;i<zero.length;i+=16)if(Math.abs(zero[i+1]-sharp[i+1])>.001)throw Error("A8C2B_ZERO");
+        const limitedRelief=await runRounded(reliefCases[0],[[[3,.2,.3],[-1,0,0],1]],reliefPipe,true);
+        if(limitedRelief[0]!==2||limitedRelief[3]!==1)throw Error("A8C2B_BUDGET");
+        const invalid=withNoise(cases[0]);invalid.reliefData[7]=5;
+        await runRounded(invalid,[[[3,.2,.3],[-1,0,0]]],reliefPipe,true);
+        await runRounded(withNoise(mr),motifRays,reliefMotifPipe);
+        const reliefPointPipe=await makePipe(reliefAnalyticRayShader,"sampleRoundedPoint");
+        let reliefPointCount=0,reliefRegular=0,reliefFieldMax=0,reliefNormalMax=0;
+        for(const p of reliefCases){
+          const buffers=[];try{
+            const coords=[];
+            for(let j=0;j<p.geometry.ids.length;j++)for(let x=0;x<8;x++)for(let y=0;y<8;y++)for(let z=0;z<8;z++)
+              coords.push((x-3.57)*.61,(y-3.31)*.63,(z-3.19)*.59,j,0,0,0,0);
+            const raw=new Float32Array(coords),count=raw.length/8;
+            const buffer=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b};
+            const input=buffer(p.geometry.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+              round=buffer(p.rounding.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+              relief=buffer(p.reliefData.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+              query=buffer(raw.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+              output=buffer(count*32,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),
+              read=buffer(count*32,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+            for(const [b,data] of [[input,p.geometry.data],[round,p.rounding],[relief,p.reliefData],[query,raw]])device.queue.writeBuffer(b,0,data);
+            const bind=device.createBindGroup({layout:reliefPointPipe.getBindGroupLayout(0),entries:[
+              {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:query}},{binding:2,resource:{buffer:output}},
+              {binding:4,resource:{buffer:round}},{binding:5,resource:{buffer:relief}}]});
+            const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(reliefPointPipe);pass.setBindGroup(0,bind);
+            pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();enc.copyBufferToBuffer(output,0,read,0,count*32);device.queue.submit([enc.finish()]);
+            await read.mapAsync(GPUMapMode.READ);const result=new Float32Array(read.getMappedRange());
+            const cpu={rounded:{geometry:p.geometry,rounding:p.rounding},reliefData:p.reliefData};
+            for(let i=0;i<count;i++){
+              const q=raw.subarray(i*8,i*8+8),v=result.subarray(i*8,i*8+8),ref=sampleReliefAnalyticPacket(cpu,q[3],Array.from(q.subarray(0,3)));
+              const e=Math.abs(v[0]-ref.value);
+              if(!Array.from(v).every(Number.isFinite)||e>1e-5)throw Error("A8C2B_FIELD "+JSON.stringify({q:Array.from(q),v:Array.from(v),ref}));
+              reliefFieldMax=Math.max(reliefFieldMax,e);reliefPointCount++;
+              if(ref.normal&&v[7]===1){
+                const e=Math.hypot(...ref.normal.map((x,j)=>x-v[4+j]));
+                if(e>.001)throw Error("A8C2B_NORMAL "+JSON.stringify({q:Array.from(q),v:Array.from(v),ref}));
+                reliefRegular++;reliefNormalMax=Math.max(reliefNormalMax,e);
+              }
+            }
+            read.unmap();
+          }finally{for(const buffer of buffers)buffer.destroy();}
+        }
+        const reliefGrid={checked,gpuHits,gpuMisses,gpuUnknown,cpuUnknown,ambiguous,roundMaxDepth,roundMaxNormal,roundMaxRGB,roundMaxWork,
+          seedChanged,expanded,displaced,protectedCount:protectedRays.length,reliefPointCount,reliefRegular,reliefFieldMax,reliefNormalMax};
+        if(seedChanged<180||expanded<20||displaced<180||gpuUnknown>checked*.35||ambiguous>checked*.03||reliefRegular<reliefPointCount*.9)
+          throw Error("A8C2B_COVERAGE "+JSON.stringify(reliefGrid));
+        // Compare both appearance layouts, same ray/frame entry, and two fixed zooms.
+        // Include a zero-amplitude control using the same binding layout.
+        const reliefFrame=await compareRoundedFrames([
+          [reliefCases[0],reliefAnalyticFrameShader,reliefPipe],
+          [withNoise(mr),reliefMotifFrameShader,reliefMotifPipe],
+          [withNoise(cases[0],undefined,0),reliefAnalyticFrameShader,reliefPipe]
+        ]);
+        if(reliefFrame.pixels!==4608||reliefFrame.statuses[0]===0||reliefFrame.statuses[1]===0)
+          throw Error("A8C2B2A_FRAME_COVERAGE "+JSON.stringify(reliefFrame));
+        // Malformed profile must not be painted as a surface or a clear miss.
+        const unresolvedFrame=await compareRoundedFrames([[invalid,reliefAnalyticFrameShader,reliefPipe]]);
+        if(unresolvedFrame.pixels!==1536||unresolvedFrame.statuses[2]!==1536)
+          throw Error("A8C2B2A_UNRESOLVED_FRAME "+JSON.stringify(unresolvedFrame));
+        reliefGrid.frame={...reliefFrame,unresolvedControl:unresolvedFrame};
+        return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,roundedGrid,reliefGrid,adapter:adapter.info?.architecture};
+      }
     }finally{device.destroy()}
   })();
 },{detailText:detail.text,motifText});
@@ -1381,6 +1525,8 @@ try{
       console.log("STUDIO_A7A_GPU_PARITY_PASS",JSON.stringify(analyticRays.detailGrid));
       console.log("STUDIO_A7B1_GPU_MOTIF_PASS",JSON.stringify(analyticRays.motifGrid));
       console.log("STUDIO_A8B3B1_GPU_ROUNDED_PASS",JSON.stringify(analyticRays.roundedGrid));
+      console.log("STUDIO_A8C2B1_GPU_RELIEF_PASS",JSON.stringify(analyticRays.reliefGrid));
+      console.log("STUDIO_A8C2B2A_GPU_FRAME_PASS",JSON.stringify(analyticRays.reliefGrid.frame));
 
 
       // Exercise exactly the same published module with a public synthetic
