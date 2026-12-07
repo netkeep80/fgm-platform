@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1249,4 +1249,20 @@ test("A8 shared gallery: deterministic derivation, exact portable field and came
     await assert.rejects(()=>deriveAnalyticReliefBundle(first),/E_ANALYTIC_RELIEF_DERIVE/);
   }
   assert.equal(await buildReliefSeatBundle(),await deriveAnalyticReliefBundle(await buildCurrentSeatBundle()));
+});
+
+test("A8 neutral material reveals geometric relief in the frame but not in model RGB",()=>{
+  const geometry={ids:["neutral"],data:new Float32Array(48)};
+  geometry.data.set([0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,140,140,140,0]);
+  const rounding=new Float32Array([.125,0,0,1,0,0,0,1]),words=new Uint32Array(12),f=new Float32Array(words.buffer);
+  f.set([.125,-.375,.5,1,3,.04,.25]);words[7]=4;words.set([320735348,2632329458,764881088,3320803997],8);
+  const relief={rounded:{geometry,rounding},reliefData:words};
+  const zero={...relief,reliefData:words.slice()};new Float32Array(zero.reliefData.buffer)[5]=0;
+  const raw=traceReliefAnalyticPacket(relief,[3,.2,.3],[-1,0,0]);
+  assert.equal(raw.status,"HIT");assert.deepEqual(raw.rgb,[140,140,140]);assert.equal(raw.inferred,true);
+  assert.deepEqual(reliefPreviewRGB(raw.rgb,raw.n,false),raw.rgb);
+  const frames=[relief,zero].map(p=>renderAnalyticPacket(p,0,0,100,32,24));
+  const colors=f=>new Set(Array.from({length:768},(_,i)=>f.data.subarray(4*i,4*i+3).join(",")));
+  assert.ok(frames[0].counts.HIT>=700);assert.ok(colors(frames[0]).size>=2);
+  assert.equal(frames[1].counts.HIT,768);assert.equal(colors(frames[1]).size,1);
 });
