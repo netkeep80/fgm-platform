@@ -1530,9 +1530,15 @@ try{
         assert.equal(await page.locator("#object-hypotheses").evaluate(el=>
           document.activeElement===el && !el.disabled),true,
           "removing with disabled Add must focus an enabled hypothesis control");
-        // Restore the native part from the original R02 grid, not via type key.
+        // Restore the exact native part, not an ordinal on a possibly
+        // different floor after automatic representative-floor navigation.
         await workspaceU2("source").click();
-        await u1Grid.nth(4).click();
+        if(await page.locator("#source-floor").inputValue()!=="0")
+          await page.locator("#source-floor").selectOption("0");
+        const originalPart=page.locator('#source-grid button[data-source-part-ref="'+b.ref+'"]');
+        await originalPart.waitFor({state:"visible"});
+        assert.equal(await page.locator("#source-floor").inputValue(),"0");
+        await originalPart.click();
         await workspaceU2("object").click();
         assert.equal(await page.locator("#object-add").isDisabled(),false);
         await page.locator("#object-add").click();
