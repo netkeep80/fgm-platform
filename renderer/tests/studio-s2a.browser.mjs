@@ -814,6 +814,97 @@ try{
       });
       console.log("STUDIO_A5A_PARAMETERIZED_GPU_PASS",JSON.stringify(analytic));
 
+      const analyticRays=await gallery.evaluate(()=>{
+  return (async()=>{
+    const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
+      analyticRayShader,surfaceCamera,seatResearchFit}=await import("/r05-view.mjs");
+    const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
+    const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
+    alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
+    const adapter=await navigator.gpu?.requestAdapter();if(!adapter)throw Error("A5B2_NO_ADAPTER");
+    const device=await adapter.requestDevice();
+    let maxDepth=0,maxNormal=0,maxRGB=0,grid=0,hitCount=0,missCount=0,unresolved=0,synthetic=0,changed=0;
+    try{
+      const module=device.createShaderModule({code:analyticRayShader});
+      const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==="error");
+      if(errors.length)throw Error(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join("\n"));
+      const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"sampleRay"}});
+      async function run(packet,rays,strict){
+        const buffers=[];
+        try{
+          const raw=new Float32Array(rays.flatMap(([o,d])=>[...o,0,...d,0])),count=rays.length;
+          const buffer=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b};
+          const input=buffer(packet.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+            query=buffer(raw.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+            output=buffer(count*48,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),
+            read=buffer(count*48,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+          device.queue.writeBuffer(input,0,packet.data);device.queue.writeBuffer(query,0,raw);
+          const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+            {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:query}},{binding:2,resource:{buffer:output}}]});
+          const enc=device.createCommandEncoder(),pass=enc.beginComputePass();
+          pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();
+          enc.copyBufferToBuffer(output,0,read,0,count*48);device.queue.submit([enc.finish()]);
+          await read.mapAsync(GPUMapMode.READ);const result=new Float32Array(read.getMappedRange().slice(0));read.unmap();
+          for(let i=0;i<count;i++){
+            const q=raw.subarray(i*8,i*8+8),o=Array.from(q.subarray(0,3)),d=Array.from(q.subarray(4,7));
+            const want=traceAnalyticPacket(packet,o,d),a=result.subarray(i*12,i*12+12),
+              expected={MISS:0,HIT:1,UNRESOLVED:2}[want.status];
+            const fail=reason=>{throw Error("A5B2 "+reason+" "+JSON.stringify({i,o,d,expected,want,actual:Array.from(a)}))};
+            if(!Array.from(a).every(Number.isFinite)||![0,1,2].includes(a[0]))fail("nonfinite/status");
+            if(strict)synthetic++;else grid++;
+            if(a[0]===2&&!strict){unresolved++;continue;}
+            if(a[0]!==expected)fail("status");
+            if(a[0]===0){if(!strict)missCount++;continue;}
+            if(a[0]===2)continue;
+            if(!strict)hitCount++;
+            if(a[2]!==want.part||a[3]!==Number(want.inferred))fail("owner/provenance");
+            const depth=Math.abs(a[1]-want.t)*Math.hypot(...d);
+            maxDepth=Math.max(maxDepth,depth);if(depth>.003)fail("depth");
+            for(let c=0;c<3;c++){
+              const n=Math.abs(a[4+c]-want.n[c]),rgb=Math.abs(a[8+c]-want.rgb[c]);
+              maxNormal=Math.max(maxNormal,n);maxRGB=Math.max(maxRGB,rgb);
+              if(n>.003||rgb>.2)fail("normal/color");
+            }
+          }
+          return result;
+        }finally{for(const b of buffers)b.destroy()}
+      }
+      const rays=[];
+      for(const zoom of [1,4,100])for(let k=0;k<8;k++){
+        const cam=surfaceCamera(seatResearchFit(),k*Math.PI/4,.43,zoom,32,24);
+        for(let y=0;y<24;y++)for(let x=0;x<32;x++){
+          const {o,d}=cam(x,y);rays.push([o,d]);
+        }
+      }
+      const first=await run(base,rays,false),second=await run(alternate,rays,false);
+      for(let i=0;i<first.length;i+=12)if(first[i]!==second[i]||
+        (first[i]===1&&second[i]===1&&(Math.abs(first[i+1]-second[i+1])>.01||
+        first[i+2]!==second[i+2]||Math.abs(first[i+8]-second[i+8])>.5)))changed++;
+      const part=(kind,center,half,clip=0,ratio=0,sn=1,cs=0)=>{
+        const a=new Float32Array(48);
+        a.set([...center,kind,...half,clip,ratio,sn,cs,1,...center,0,...half,0,100,120,140,0]);return a;
+      };
+      const packet=(...p)=>({data:new Float32Array(p.flatMap(a=>Array.from(a))),ids:p.map((_,i)=>"p"+i)});
+      const b=part(1,[0,0,0],[2,3,1]),s=part(2,[0,0,0],[4,4,4],1),
+        a=part(3,[0,0,0],[4,2,1],0,.5),back=part(1,[0,0,-5],[2,3,1]);
+      await run(packet(b),[[[0,0,5],[0,0,-1]],[[0,0,-5],[0,0,2]],[[2,0,5],[0,0,-1]],
+        [[3,0,5],[0,0,-1]],[[0,0,0],[0,0,-1]],[[0,0,5],[0,0,0]]],true);
+      await run(packet(s),[[[0,0,5],[0,0,-1]],[[6,0,0],[-1,0,0]],[[6,4,0],[-1,0,0]]],true);
+      await run(packet(a),[[[-6,0,0],[1,0,0]],[[0,0,0],[-1,0,0]],[[2,1.5,0],[-1,0,0]],
+        [[-1.5,0,0],[0,1,0]],[[-1.5,-5,0],[0,1,0]],[[-1.5,5,0],[0,-1,0]],
+        [[0,0,5],[0,0,-1]],[[1,0,5],[0,0,-1]]],true);
+      await run(packet(b,b),[[[0,0,5],[0,0,-1]]],true);
+      await run(packet(back,b),[[[0,0,5],[0,0,-1]]],true);
+      await run(packet(b,back),[[[0,0,5],[0,0,-1]]],true);
+      const mutated=part(3,[2,0,0],[6,2,1],0,.25);
+      await run(packet(mutated),[[[-10,0,0],[1,0,0]],[[2,0,0],[-1,0,0]]],true);
+      if(unresolved>grid*.02||hitCount<1000||missCount<1000||changed<100)throw Error("A5B2_COVERAGE "+JSON.stringify({grid,hitCount,missCount,unresolved,changed}));
+      return {grid,synthetic,hitCount,missCount,unresolved,changed,maxDepth,maxNormal,maxRGB,adapter:adapter.info?.architecture};
+    }finally{device.destroy()}
+  })();
+});
+      console.log("STUDIO_A5B2_GPU_RAY_PASS",JSON.stringify(analyticRays));
+
 
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
