@@ -1568,7 +1568,7 @@ const rayEps:f32=0.00015;
 const rayInf:f32=1e20;
 struct RaySpan { lo:f32, hi:f32, nlo:vec3f, nhi:vec3f, valid:u32, amb:u32, tie:u32 }
 struct RayChoice { depth:f32, normal:vec3f, index:u32, hit:u32, amb:u32, tie:u32 }
-struct RayHit { meta:vec4f, normal:vec4f, color:vec4f }
+struct RayHit { summary:vec4f, normal:vec4f, color:vec4f }
 fn rayFull()->RaySpan{
   return RaySpan(-rayInf,rayInf,vec3f(0),vec3f(0),1u,0u,0u);
 }
@@ -1687,6 +1687,6 @@ fn tracePacketRay(o:vec3f,d:vec3f)->RayHit{
 fn sampleRay(@builtin(global_invocation_id) id:vec3u){
   if(id.x>=arrayLength(&queries)||id.x>=arrayLength(&results)/3u){return;}
   let q=queries[id.x];let hit=tracePacketRay(q.p.xyz,q.n.xyz);
-  results[3u*id.x]=hit.meta;results[3u*id.x+1u]=hit.normal;results[3u*id.x+2u]=hit.color;
+  results[3u*id.x]=hit.summary;results[3u*id.x+1u]=hit.normal;results[3u*id.x+2u]=hit.color;
 }
 `;
