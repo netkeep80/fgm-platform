@@ -599,6 +599,8 @@ $("source-floor").addEventListener("change",()=>{
   // Different floor changes the active source coordinate; invalidate R06.
   selectedPlacement=null;invalidateRun();
   renderSelectedPlacement();
+  if(inspectedMap?.elements.has(elementMenu.value))
+    setState("BLOCKED","Ожидание проверенной страницы R02");
   void loadPlacementPage(Number($("source-floor").value),0);
 });
 $("source-prev").addEventListener("click",()=> {
