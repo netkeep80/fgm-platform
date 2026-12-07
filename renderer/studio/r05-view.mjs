@@ -1330,6 +1330,45 @@ export async function buildSeatResearchBundle(){
   return seatCanonical({format:"fgm-seat-bundle/0",package:seatCanonical(pkg),resources:{[digest]:resource},
     appearance,appearance_sha256:await sha256(appearance)});
 }
+// A7b.1: bounded products of local basis factors, no image sampling.
+// Angular terms taper to zero near the local axis, where azimuth is undefined.
+function packMotifFactor(f){
+  const code="E_ANALYTIC_MOTIF";
+  seatNeed(f&&typeof f==="object"&&!Array.isArray(f)&&typeof f.kind==="string",code);
+  if(f.kind==="normal_z"){seatFields(f,["kind"],code);return [5,0,0,0];}
+  if(f.kind==="periodic"){
+    seatFields(f,["kind","phase","count","sharpness"],code);
+    seatNeed(Number.isFinite(f.phase)&&Math.abs(f.phase)<=Math.PI*2&&Number.isInteger(f.count)&&f.count>=1&&f.count<=16&&
+      Number.isFinite(f.sharpness)&&f.sharpness>=.1&&f.sharpness<=40,code);
+    return [4,f.phase,f.count,f.sharpness];
+  }
+  seatFields(f,["kind","center","width","power"],code);
+  const k={radial:1,height:2,angle:3}[f.kind];
+  seatNeed([1,2,3].includes(k)&&Number.isFinite(f.center)&&Math.abs(f.center)<=4&&
+    Number.isFinite(f.width)&&f.width>=.01&&f.width<=4&&[2,4].includes(f.power),code);
+  if(k===1)seatNeed(f.center>=0,code);
+  if(k===3)seatNeed(f.center>=0&&f.center<=Math.PI,code);
+  return [k,f.center,f.width,f.power];
+}
+function motifFactor(f,q,n){
+  const k=f[0];
+  if(k===0)return 1;
+  if(k===5)return Math.max(n[2],0);
+  const rho=Math.hypot(q[0],q[1]),gate=Math.min(1,rho/.01);
+  if(k===4)return gate===0?0:gate*Math.exp(f[3]*(Math.cos(f[2]*(Math.atan2(q[1],q[0])-f[1]))-1));
+  if(k===3&&gate===0)return 0;
+  const x=k===1?rho:k===2?q[2]:Math.atan2(Math.abs(q[1]),-q[0]);
+  const u=(x-f[1])/f[2],sq=u*u;
+  return (k===3?gate:1)*Math.exp(-.5*(f[3]===4?sq*sq:sq));
+}
+function localMotifColor(q,n,coeff,motifs){
+  const f=[1,...q,...n],rgb=[0,1,2].map(c=>f.reduce((v,x,i)=>v+x*coeff[i][c],0));
+  for(const term of motifs){
+    const w=term.factors.reduce((a,f)=>a*motifFactor(packMotifFactor(f),q,n),1);
+    for(let c=0;c<3;c++)rgb[c]+=w*term.rgb[c];
+  }
+  return rgb.map(v=>Math.max(0,Math.min(255,v)));
+}
 export async function openSeatResearchBundle(text){
   const code="E_SEAT_BUNDLE",b=seatReadCanonical(text,code);
   seatFields(b,["format","package","resources","appearance","appearance_sha256"],code);
@@ -1359,18 +1398,27 @@ export async function openSeatResearchBundle(text){
   for(const [key,value] of Object.entries(g.resources))seatNeed(identifier(key)&&seatDigest(value),code);
   const model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
   seatFields(a,["format","algorithm","version","seed","model","parts","unobserved_rgb"],code);
-  seatNeed(a.format===(legacy?"fgm-seat-appearance/1":"fgm-analytic-appearance/1")&&a.algorithm==="affine_local_normal_rgb"&&a.version===1&&
-    seatDigest(a.seed)&&a.model===model&&await sha256(b.appearance)===b.appearance_sha256,code);
+  const motif=!legacy&&a.format==="fgm-analytic-appearance/2"&&a.algorithm==="local_motif_rgb"&&a.version===2;
+  const affine=a.format===(legacy?"fgm-seat-appearance/1":"fgm-analytic-appearance/1")&&a.algorithm==="affine_local_normal_rgb"&&a.version===1;
+  seatNeed((affine||motif)&&seatDigest(a.seed)&&a.model===model&&await sha256(b.appearance)===b.appearance_sha256,code);
   seatNeed(Array.isArray(pkg.model.contributions)&&pkg.model.contributions.length>=1&&pkg.model.contributions.length<=16&&(!legacy||pkg.model.contributions.length===4),code);
   const ids=pkg.model.contributions.map(c=>c?.id);
   seatNeed(ids.every((id,i)=>typeof id==="string"&&/^[a-z][a-z0-9_]*$/.test(id)&&(i===0||ids[i-1]<id)),code);
   seatFields(a.parts,ids,code);
   seatNeed(seatVector(a.unobserved_rgb,x=>Number.isFinite(x)&&x>=0&&x<=255),code);
   for(const p of Object.values(a.parts)){
-    seatFields(p,["center","scale","coefficients"],code);
+    seatFields(p,motif?["center","scale","coefficients","motifs"]:["center","scale","coefficients"],code);
     seatNeed(seatVector(p.center,seatFinite)&&seatVector(p.scale,x=>Number.isFinite(x)&&x>=1/1024&&x<=512),code);
     seatNeed(p.coefficients===null||Array.isArray(p.coefficients)&&p.coefficients.length===7&&
       p.coefficients.every(v=>seatVector(v,seatFinite)),code);
+    if(motif){
+      seatNeed(Array.isArray(p.motifs)&&p.motifs.length<=4&&(p.coefficients!==null||p.motifs.length===0),code);
+      for(const term of p.motifs){
+        seatFields(term,["rgb","factors"],code);
+        seatNeed(seatVector(term.rgb,seatFinite)&&Array.isArray(term.factors)&&term.factors.length>=1&&term.factors.length<=3,code);
+        for(const f of term.factors)packMotifFactor(f);
+      }
+    }
   }
   // Snapshot closures must never reference returned mutable data.
   return {package:JSON.parse(b.package),appearance:JSON.parse(b.appearance),model,appearanceSha256:b.appearance_sha256,
@@ -1380,7 +1428,7 @@ export async function openSeatResearchBundle(text){
         Math.abs(Math.hypot(...n)-1)<1e-6,code);
       const part=a.parts[owner],q=p.map((v,i)=>(v-part.center[i])/part.scale[i]);
       return part.coefficients===null?{rgb:a.unobserved_rgb.slice(),inferred:true}:
-        {rgb:seatAffineColor(q,n,part.coefficients),inferred:false};
+        {rgb:motif?localMotifColor(q,n,part.coefficients,part.motifs):seatAffineColor(q,n,part.coefficients),inferred:false};
     }};
 }
 
@@ -1391,6 +1439,9 @@ export async function openSeatResearchBundle(text){
  * This is a diagnostic device packet, not a normative FGM ABI.
  */
 export const analyticPartFloats=48;
+export const analyticMotifPartFloats=112; // base12 vec4 + 4*(RGB + 3 factors)
+const packetStride=packet=>packet?.stride??analyticPartFloats;
+const validStride=stride=>stride===analyticPartFloats||stride===analyticMotifPartFloats;
 export async function compileSeatAnalyticPacket(text){
   const code="E_ANALYTIC_SUBSET",opened=await openSeatResearchBundle(text);
   const pkg=opened.package,appearance=opened.appearance,env=JSON.parse(text);
@@ -1398,7 +1449,7 @@ export async function compileSeatAnalyticPacket(text){
   const bounded=v=>Number.isFinite(v)&&Math.abs(v)<=64;
   const positive=v=>Number.isFinite(v)&&v>=.25&&v<=64;
   const vec=(v,f)=>seatVector(v,f);
-  const ids=[],data=[],usedVolumes=new Set();
+  const ids=[],data=[],usedVolumes=new Set(),motif=appearance.version===2;
   for(const c of pkg.model.contributions){
     fields(c,["id","material","priority","field"]);
     need(identifier(c.id)&&identifier(c.material)&&Number.isSafeInteger(c.priority));
@@ -1448,13 +1499,18 @@ export async function compileSeatAnalyticPacket(text){
       ...a.center,0,...a.scale,0);
     const coeff=a.coefficients??[appearance.unobserved_rgb,...Array.from({length:6},()=>[0,0,0])];
     for(const rgb of coeff)data.push(...rgb,0);
+    if(motif)for(let j=0;j<4;j++){
+      const term=a.motifs[j];data.push(...(term?.rgb??[0,0,0]),0);
+      for(let k=0;k<3;k++)data.push(...(term?.factors[k]?packMotifFactor(term.factors[k]):[0,0,0,0]));
+    }
   }
   need(usedVolumes.size===Object.keys(pkg.model.volumes).length);
-  return {ids,model:opened.model,appearance:opened.appearanceSha256,data:new Float32Array(data)};
+  return {ids,model:opened.model,appearance:opened.appearanceSha256,data:new Float32Array(data),...(motif?{stride:analyticMotifPartFloats}:{})};
 }
 // CPU diagnostic over the same f32 data; Core remains the geometry oracle.
-export function sampleAnalyticPacket(data,part,p,n){
-  const k=part*analyticPartFloats,kind=data[k+3],q=p.map((v,i)=>v-data[k+i]),h=[data[k+4],data[k+5],data[k+6]];
+export function sampleAnalyticPacket(data,part,p,n,stride=analyticPartFloats){
+  seatNeed(validStride(stride),"E_ANALYTIC_SUBSET");
+  const k=part*stride,kind=data[k+3],q=p.map((v,i)=>v-data[k+i]),h=[data[k+4],data[k+5],data[k+6]];
   let value;
   if(kind===1)value=Math.max(...q.map((v,i)=>Math.abs(v)-h[i]));
   else if(kind===2)value=Math.max(Math.hypot(...q)-h[0],Math.abs(q[0])-h[0],Math.abs(q[1])-h[1],Math.abs(q[2])-data[k+7]);
@@ -1463,8 +1519,17 @@ export function sampleAnalyticPacket(data,part,p,n){
     value=Math.max(s*(rho-1),s*(data[k+8]-rho),Math.abs(q[2])-h[2],s*(data[k+9]*x+data[k+10]*Math.abs(y)));
   }else throw Error("E_ANALYTIC_SUBSET");
   const f=[1,...p.map((v,i)=>(v-data[k+12+i])/data[k+16+i]),...n];
-  const rgb=[0,1,2].map(c=>Math.max(0,Math.min(255,f.reduce((v,x,i)=>v+x*data[k+20+i*4+c],0))));
-  return [value,...rgb];
+  const rgb=[0,1,2].map(c=>f.reduce((v,x,i)=>v+x*data[k+20+i*4+c],0));
+  if(stride===analyticMotifPartFloats){
+    const local=f.slice(1,4);
+    for(let j=k+48;j<k+stride;j+=16){
+      if(data[j]===0&&data[j+1]===0&&data[j+2]===0)continue;
+      let w=1;
+      for(let i=4;i<16;i+=4)w*=motifFactor(data.subarray(j+i,j+i+4),local,n);
+      for(let c=0;c<3;c++)rgb[c]+=w*data[j+c];
+    }
+  }
+  return [value,...rgb.map(v=>Math.max(0,Math.min(255,v)))];
 }
 export const analyticPacketShader=`
 struct Part { v: array<vec4f,12> }
@@ -1503,10 +1568,10 @@ export function traceAnalyticPacket(packet,o,d){
   // Double precision reference for the admitted f32 packet, not a certificate.
   // t is in the caller's ray parameterization; the internal distance is normalized.
   const eps=1e-8, unknown=()=>({status:"UNRESOLVED"}), miss=()=>({status:"MISS"});
-  const data=packet?.data,ids=packet?.ids;
+  const data=packet?.data,ids=packet?.ids,stride=packetStride(packet);
   const vec=v=>Array.isArray(v)&&v.length===3&&v.every(Number.isFinite);
-  if(!(data instanceof Float32Array)||!Array.isArray(ids)||ids.length===0||
-    data.length!==48*ids.length||!vec(o)||!vec(d)||o.some(x=>Math.abs(x)>512))return unknown();
+  if(!(data instanceof Float32Array)||!Array.isArray(ids)||ids.length===0||!validStride(stride)||
+    data.length!==stride*ids.length||!vec(o)||!vec(d)||o.some(x=>Math.abs(x)>512))return unknown();
   const length=Math.hypot(...d);
   if(!Number.isFinite(length)||length<1e-6||length>512)return unknown();
   const v=d.map(x=>x/length),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
@@ -1545,7 +1610,7 @@ export function traceAnalyticPacket(packet,o,d){
   }
   let best=null,uncertain=false;
   for(let j=0;j<ids.length;j++){
-    const k=j*48,kind=data[k+3],q=o.map((x,i)=>x-data[k+i]),h=Array.from(data.slice(k+4,k+7));
+    const k=j*stride,kind=data[k+3],q=o.map((x,i)=>x-data[k+i]),h=Array.from(data.slice(k+4,k+7));
     const planes=[],face=(n,b)=>planes.push([n,b]);
     if(kind===1){
       for(let i=0;i<3;i++)for(const sign of [-1,1]){
@@ -1587,7 +1652,7 @@ export function traceAnalyticPacket(packet,o,d){
   if(!best)return miss();
   const p=at(o,best.l),n=best.nl;
   return {status:"HIT",owner:ids[best.j],part:best.j,t:best.l/length,n,
-    rgb:sampleAnalyticPacket(data,best.j,p,n).slice(1),inferred:data[best.j*48+11]===0};
+    rgb:sampleAnalyticPacket(data,best.j,p,n,stride).slice(1),inferred:data[best.j*stride+11]===0};
 }
 
 // A5b.2: shared packet declarations/appearance, independent analytic ray entry.
@@ -1744,15 +1809,50 @@ fn frame(@builtin(global_invocation_id) id:vec3u){
   return textureLoad(displayImage,vec2i(p.xy),0);
 }
 `;
+// A generic shader specialization for the appearance schema, not for any object.
+function withMotifShader(shader){
+  return shader.replace("struct Part { v: array<vec4f,12> }","struct Part { v: array<vec4f,28> }")
+    .replace(/fn rgb\(a:Part,p:vec3f,n:vec3f\)->vec3f\{[\s\S]*?\n\}/,`
+fn motifFactor(f:vec4f,q:vec3f,n:vec3f)->f32{
+  let k=u32(f.x);
+  if(k==0u){return 1.0;}
+  if(k==5u){return max(n.z,0.0);}
+  let rho=length(q.xy);let gate=min(1.0,rho/0.01);
+  if(k==4u){
+    if(gate==0.0){return 0.0;}
+    return gate*exp(f.w*(cos(f.z*(atan2(q.y,q.x)-f.y))-1.0));
+  }
+  if(k==3u&&gate==0.0){return 0.0;}
+  var x=rho;
+  if(k==2u){x=q.z;}
+  if(k==3u){x=atan2(abs(q.y),-q.x);}
+  let u=(x-f.y)/f.z;let sq=u*u;
+  return select(1.0,gate,k==3u)*exp(-0.5*select(sq,sq*sq,f.w==4.0));
+}
+fn rgb(a:Part,p:vec3f,n:vec3f)->vec3f{
+  let q=(p-a.v[3].xyz)/a.v[4].xyz;
+  var c=a.v[5].xyz+q.x*a.v[6].xyz+q.y*a.v[7].xyz+q.z*a.v[8].xyz+
+    n.x*a.v[9].xyz+n.y*a.v[10].xyz+n.z*a.v[11].xyz;
+  for(var j=12u;j<28u;j+=4u){
+    if(all(a.v[j].xyz==vec3f(0))){continue;}
+    let w=motifFactor(a.v[j+1u],q,n)*motifFactor(a.v[j+2u],q,n)*motifFactor(a.v[j+3u],q,n);
+    c+=w*a.v[j].xyz;
+  }
+  return clamp(c,vec3f(0),vec3f(255));
+}`);
+}
+export const analyticMotifPacketShader=withMotifShader(analyticPacketShader);
+export const analyticMotifRayShader=withMotifShader(analyticRayShader);
+export const analyticMotifFrameShader=withMotifShader(analyticFrameShader);
 export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,height}){
-  const data=packet?.data;
-  if(!(data instanceof Float32Array)||!data.length||data.length%analyticPartFloats||
+  const data=packet?.data,stride=packetStride(packet);
+  if(!(data instanceof Float32Array)||!data.length||!validStride(stride)||data.length%stride||
     ![yaw,pitch,zoom,...pan].every(Number.isFinite)||Math.abs(yaw)>1e6||Math.abs(pitch)>1.5||
     zoom<.3||zoom>100||pan.length!==3||pan.some(v=>Math.abs(v)>64)||
     ![width,height].every(x=>Number.isInteger(x)&&x>=1&&x<=2048)||width/height>4||height/width>4)
     throw Error("E_ANALYTIC_GPU_CAMERA");
   const shapes=[];
-  for(let k=0;k<data.length;k+=analyticPartFloats){
+  for(let k=0;k<data.length;k+=stride){
     const center=Array.from(data.subarray(k,k+3)),half=Array.from(data.subarray(k+4,k+7));
     if(!center.every(x=>Number.isFinite(x)&&Math.abs(x)<=64)||
       !half.every(x=>Number.isFinite(x)&&x>=.25&&x<=64)||![1,2,3].includes(data[k+3]))
@@ -1769,16 +1869,19 @@ export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,heigh
 }
 export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
   // Freeze the model snapshot for this GPU session.
-  const snapshot={data:packet.data.slice()};
-  return createGalleryGpu(canvas,analyticFrameShader,camera=>analyticGpuCamera(snapshot,camera),onLoss,snapshot.data,3);
+  const stride=packetStride(packet),snapshot={data:packet.data.slice(),stride};
+  seatNeed(validStride(stride),"E_ANALYTIC_SUBSET");
+  const shader=stride===analyticMotifPartFloats?analyticMotifFrameShader:analyticFrameShader;
+  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(snapshot,camera),onLoss,snapshot.data,3);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.
 // This is a bounded analytic subset, not admission of arbitrary FGM programs.
 export const analyticBundleLimit=65536;
 export function analyticPacketFit(packet){
-  const data=packet.data,shapes=[];
-  for(let k=0;k<data.length;k+=analyticPartFloats){
+  const data=packet.data,shapes=[],stride=packetStride(packet);
+  seatNeed(validStride(stride)&&data.length%stride===0,"E_ANALYTIC_SUBSET");
+  for(let k=0;k<data.length;k+=stride){
     shapes.push({kind:"box",center:Array.from(data.subarray(k,k+3)),half:Array.from(data.subarray(k+4,k+7))});
   }
   return {shapes};
@@ -1888,7 +1991,7 @@ export async function expandAnalyticDetail(baseText,recipeText){
     // The full sphere AABB is conservative for its clipped body.
     need(center.every((v,i)=>v-half[i]>=rule.region.lo[i]&&v+half[i]<=rule.region.hi[i]));
     pkg.model.contributions.push(c);
-    appearance.parts[id]={center:center.slice(),scale:half.slice(),coefficients:null};
+    appearance.parts[id]={center:center.slice(),scale:half.slice(),coefficients:null,...(appearance.version===2?{motifs:[]}:{})};
   }
   pkg.model.contributions.sort((a,b)=>a.id<b.id?-1:1);
   const recipe=await sha256(recipeText);
@@ -1896,7 +1999,7 @@ export async function expandAnalyticDetail(baseText,recipeText){
     parameters:{root_origin:rule.origin,root_scale:rule.scale,depth:rule.depth,generated_count:count},
     resources:{parent:base.digest,recipe}};
   pkg.model.seed=await sha256(seatCanonical(["fgm:seed:1",{generation:pkg.generation,purpose:"model"}]));
-  appearance.format="fgm-analytic-appearance/1";
+  if(appearance.version===1)appearance.format="fgm-analytic-appearance/1";
   appearance.model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
   appearance.seed=await sha256(seatCanonical(["fgm:seed:1",{generation:pkg.generation,purpose:"surface"}]));
   b.format="fgm-analytic-bundle/1";b.package=seatCanonical(pkg);b.appearance=seatCanonical(appearance);

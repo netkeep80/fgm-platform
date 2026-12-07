@@ -872,6 +872,35 @@ try{
       assert.equal(await digestFrame(),startFrame);await chooseBackend("auto");
       console.log("STUDIO_A7A_CONSTRUCTIVE_VIEW_PASS",JSON.stringify({generated:7,parts:11,bytes:detailBytes.length,exactExport:true,deterministic:true,cpuGpu:true,zoomReturn:true}));
 
+      // A7b.1 independent synthetic motif, not source-derived parameters.
+      const motifText=await gallery.evaluate(async()=>{
+        const {buildSeatResearchBundle,sha256}=await import("/r05-view.mjs");
+        const b=JSON.parse(await buildSeatResearchBundle()),a=JSON.parse(b.appearance);
+        const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+          "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+        b.format="fgm-analytic-bundle/1";a.format="fgm-analytic-appearance/2";a.algorithm="local_motif_rgb";a.version=2;
+        for(const p of Object.values(a.parts))p.motifs=[];
+        a.parts.lower_plate.motifs=[{rgb:[90,80,40],factors:[{kind:"periodic",phase:.25,count:12,sharpness:5},{kind:"radial",center:.85,width:.15,power:2}]}];
+        a.parts.upper_plate.motifs=[{rgb:[-30,20,70],factors:[{kind:"radial",center:.7,width:.1,power:2},{kind:"normal_z"}]}];
+        a.parts.upright.motifs=[{rgb:[-60,-40,-20],factors:[{kind:"angle",center:.4,width:.3,power:4},{kind:"height",center:0,width:.3,power:4},{kind:"radial",center:.65,width:.1,power:2}]}];
+        b.appearance=canonical(a);b.appearance_sha256=await sha256(b.appearance);return canonical(b);
+      });
+      const motifBytes=Buffer.from(motifText),motifId="import_"+hash(motifBytes);
+      await changeGpu(()=>upload(motifBytes,"motif-experiment.json"));
+      assert.equal(await gpuCanvas.getAttribute("data-revision"),motifId);
+      assert.notDeepEqual(await gpuCanvas.screenshot(),seatGpuStart);
+      const motifGpu=await gpuCanvas.screenshot();
+      await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),motifBytes);await summary.click();
+      await changeGpu(()=>gallery.locator("#gallery-100x").click());
+      await changeGpu(()=>gallery.locator("#gallery-reset").click());
+      assert.deepEqual(await gpuCanvas.screenshot(),motifGpu);
+      await change(()=>chooseBackend("cpu"));assert.equal(await canvas.getAttribute("data-revision"),motifId);
+      assert.notEqual(await digestFrame(),seatStart);
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+      assert.equal(await digestFrame(),startFrame);await chooseBackend("auto");
+      console.log("STUDIO_A7B1_MOTIF_VIEW_PASS",JSON.stringify({exactExport:true,cpuGpu:true,zoomReturn:true}));
+
+
 
       // A5a: one model-parameter shader, diagnostic readback only.
       const analytic=await gallery.evaluate(async()=>{
@@ -925,10 +954,10 @@ try{
       });
       console.log("STUDIO_A5A_PARAMETERIZED_GPU_PASS",JSON.stringify(analytic));
 
-      const analyticRays=await gallery.evaluate(detailText=>{
+      const analyticRays=await gallery.evaluate(({detailText,motifText})=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -940,7 +969,7 @@ try{
       const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==="error");
       if(errors.length)throw Error(errors.map(e=>`${e.lineNum}:${e.linePos} ${e.message}`).join("\n"));
       const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"sampleRay"}});
-      async function run(packet,rays,strict){
+      async function run(packet,rays,strict,activePipeline=pipeline){
         const buffers=[];
         try{
           const raw=new Float32Array(rays.flatMap(([o,d])=>[...o,0,...d,0])),count=rays.length;
@@ -950,10 +979,10 @@ try{
             output=buffer(count*48,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),
             read=buffer(count*48,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
           device.queue.writeBuffer(input,0,packet.data);device.queue.writeBuffer(query,0,raw);
-          const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+          const bind=device.createBindGroup({layout:activePipeline.getBindGroupLayout(0),entries:[
             {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:query}},{binding:2,resource:{buffer:output}}]});
           const enc=device.createCommandEncoder(),pass=enc.beginComputePass();
-          pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();
+          pass.setPipeline(activePipeline);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();
           enc.copyBufferToBuffer(output,0,read,0,count*48);device.queue.submit([enc.finish()]);
           await read.mapAsync(GPUMapMode.READ);const result=new Float32Array(read.getMappedRange().slice(0));read.unmap();
           for(let i=0;i<count;i++){
@@ -1064,12 +1093,27 @@ try{
       }
       if(unresolved>grid*.02||hitCount<100||missCount<100)throw Error("A7A_GPU_COVERAGE "+JSON.stringify({grid,hitCount,missCount,unresolved}));
       const detailGrid={grid,synthetic,hitCount,missCount,unresolved,maxDepth,maxNormal,maxRGB,generated:generated.length};
-      return {...rayGrid,directPixels,directBad,directMax,detailGrid,adapter:adapter.info?.architecture};
+      grid=hitCount=missCount=unresolved=synthetic=maxDepth=maxNormal=maxRGB=0;
+      const motif=await compileSeatAnalyticPacket(motifText);
+      const motifModule=device.createShaderModule({code:analyticMotifRayShader});
+      const motifErrors=(await motifModule.getCompilationInfo()).messages.filter(m=>m.type==="error");
+      if(motifErrors.length)throw Error(motifErrors.map(m=>m.message).join("\n"));
+      const motifPipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module:motifModule,entryPoint:"sampleRay"}});
+      const motifResult=await run(motif,rays,false,motifPipeline);
+      let changedColors=0;
+      for(let i=0;i<first.length;i+=12){
+        for(let c=0;c<8;c++)if(first[i+c]!==motifResult[i+c])throw Error("A7B1_GEOMETRY_CHANGED");
+        if(first[i]===1&&[8,9,10].some(c=>Math.abs(first[i+c]-motifResult[i+c])>1))changedColors++;
+      }
+      if(changedColors<100||unresolved>grid*.02)throw Error("A7B1_COVERAGE");
+      const motifGrid={grid,hitCount,missCount,unresolved,maxDepth,maxNormal,maxRGB,changedColors,bytes:motif.data.byteLength};
+      return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,adapter:adapter.info?.architecture};
     }finally{device.destroy()}
   })();
-},detail.text);
+},{detailText:detail.text,motifText});
       console.log("STUDIO_A5B2_GPU_RAY_PASS",JSON.stringify(analyticRays));
       console.log("STUDIO_A7A_GPU_PARITY_PASS",JSON.stringify(analyticRays.detailGrid));
+      console.log("STUDIO_A7B1_GPU_MOTIF_PASS",JSON.stringify(analyticRays.motifGrid));
 
 
       // Exercise exactly the same published module with a public synthetic
