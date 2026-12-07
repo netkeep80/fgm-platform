@@ -15,7 +15,7 @@ add_subdirectory(renderer)
 if(BUILD_TESTING AND NOT EMSCRIPTEN)
   find_program(FGMP_NODE_EXECUTABLE NAMES node REQUIRED)
   add_executable(fgmp_core_sample tests/core/sample.cpp)
-  target_link_libraries(fgmp_core_sample PRIVATE fgm::cpu)
+  target_link_libraries(fgmp_core_sample PRIVATE fgm::cpu fgmr-axis-sector)
   set_target_properties(fgmp_core_sample PROPERTIES CXX_EXTENSIONS OFF)
   add_test(NAME core-c05-parity COMMAND "${FGMP_NODE_EXECUTABLE}"
     "${CMAKE_CURRENT_SOURCE_DIR}/tests/core-parity.test.mjs" "$<TARGET_FILE:fgmp_core_sample>")
