@@ -870,6 +870,51 @@ try{
         assert.deepEqual(await fresh.locator("#gallery-gpu-preview").screenshot(),customGpu);
       }finally{await fresh.close()}
       console.log("STUDIO_A6_IMPORT_EXPORT_PASS",JSON.stringify({bytes:imported.length,distinctColors:true,duplicate:true,atomicReject:true,exactExport:true,freshPage:true,sharedViewer:true}));
+      {
+        // A8-B3b.2: self-contained rounded box, same viewer and exact export.
+        function roundedBox(width){
+          const b=JSON.parse(imported),p=JSON.parse(b.package),a=JSON.parse(b.appearance);
+          const resource=canonical({primitive:{kind:"box",center:[12.3125,12,3.0625],half:[1.25,1.25,1.3125]},
+            rounding:{width},mask:{kind:"all"},relief:null,feature_min:2.5});
+          const digest=hash(resource);
+          p.model.volumes={rounded_box:{format:"analytic_relief_v1",sha256:digest}};
+          p.model.contributions[0].field.program={version:"fgm-0",nodes:[{id:"body",op:"volume",source:"rounded_box"}],root:"body"};
+          b.resources={[digest]:resource};
+          a.model=hash(canonical(["fgm:model:1",{format:p.format,interpreter:p.interpreter,model:p.model}]));
+          b.package=canonical(p);b.appearance=canonical(a);b.appearance_sha256=hash(b.appearance);
+          return Buffer.from(canonical(b));
+        }
+        const roundBundle=roundedBox(.25),roundId="import_"+hash(roundBundle),beforeCount=await countOptions();
+        await changeGpu(()=>upload(roundBundle,"rounded.json"));
+        assert.equal(await gpuCanvas.getAttribute("data-revision"),roundId);
+        assert.equal(await countOptions(),beforeCount+1);
+        const roundFrame=await gpuCanvas.screenshot();assert.notDeepEqual(roundFrame,customGpu);
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Скруглённая геометрия/);
+        await changeGpu(()=>gallery.locator("#gallery-100x").click());
+        assert.equal(await gpuCanvas.getAttribute("data-zoom"),"100");
+        await changeGpu(()=>gallery.locator("#gallery-reset").click());
+        assert.deepEqual(await gpuCanvas.screenshot(),roundFrame);
+        await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),roundBundle);await summary.click();
+        await changeGpu(()=>upload(roundBundle,"rounded-copy.json"));
+        assert.equal(await countOptions(),beforeCount+1);assert.deepEqual(await gpuCanvas.screenshot(),roundFrame);
+        const beforeLoss=await frame();
+        await gallery.evaluate(()=>globalThis.__r4bGalleryDevice.destroy());await waitFrame(beforeLoss);
+        assert.equal(await canvas.getAttribute("data-revision"),roundId);assert.equal(await canvas.getAttribute("data-backend"),"cpu");
+        assert.match(await gallery.locator("#gallery-detail").textContent(),/Скруглённая геометрия/);
+        const roundCpu=await digestFrame();assert.notEqual(roundCpu,customFrame);
+        await chooseBackend("cpu");await changeGpu(()=>chooseBackend("auto"));assert.deepEqual(await gpuCanvas.screenshot(),roundFrame);
+        const roundedFresh=await network.context.newPage();
+        try{
+          await roundedFresh.goto(url+"/#models");
+          await roundedFresh.locator("#gallery-import").setInputFiles({name:"rounded.json",mimeType:"application/json",buffer:roundBundle});
+          await roundedFresh.waitForFunction(id=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.revision===id},roundId,{timeout:60000});
+          assert.deepEqual(await roundedFresh.locator("#gallery-gpu-preview").screenshot(),roundFrame);
+        }finally{await roundedFresh.close()}
+        await changeGpu(()=>upload(roundedBox(0),"zero-rounded.json"));assert.deepEqual(await gpuCanvas.screenshot(),customGpu);
+        await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+        console.log("STUDIO_A8B3B2_GALLERY_PASS",{exactExport:true,duplicate:true,zoom100:true,deviceLoss:true,retry:true,freshPage:true,zeroExact:true,sharedViewer:true});
+      }
+
 
       // A7a: materialized constructive data is imported through the same viewer.
       const detail=await gallery.evaluate(async()=>{
