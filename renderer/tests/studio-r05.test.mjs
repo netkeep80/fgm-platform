@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -405,4 +405,59 @@ test("A4d detached canonical FGM geometry and separate appearance",async()=>{
   }
   await assert.rejects(()=>prepareSeatSectorResource({...descriptor,format:"unknown"},b.resources[digest]),{message:"E_SEAT_SECTOR"});
   console.log("STUDIO_A4D_PORTABLE_SEAT_PASS",JSON.stringify({bytes:Buffer.byteLength(text),model:opened.model,appearance:opened.appearanceSha256,checked,colored}));
+});
+
+
+test("A5a lowers model graph and resources to common analytic device packet",async()=>{
+  const text=await buildSeatResearchBundle(),opened=await openSeatResearchBundle(text);
+  const packet=await compileSeatAnalyticPacket(text);
+  assert.deepEqual(packet.ids,opened.package.model.contributions.map(c=>c.id));
+  assert.equal(packet.model,opened.model);assert.equal(packet.appearance,opened.appearanceSha256);
+  assert.equal(packet.data.byteLength,768);
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const mutate=(change)=>{
+    const b=JSON.parse(text),p=JSON.parse(b.package),a=JSON.parse(b.appearance);
+    change(p,a,b);
+    a.model=identifyPackage(p).model;
+    b.package=serializePackage(p).toString("utf8");b.appearance=canonical(a);b.appearance_sha256=hash(b.appearance);
+    return canonical(b);
+  };
+  const altered=mutate((p,a,b)=>{
+    const resource=canonical({angle:90,center:[10,11,14],half:[4.5,6.25,8],ratio:.5}),digest=hash(resource);
+    p.model.volumes.sector.sha256=digest;b.resources={[digest]:resource};
+    // Intentionally keep generation and color frame unchanged. They are
+    // separate inputs, not authority to replace the semantic geometry.
+    a.parts.upright.coefficients[0][0]+=3;
+  });
+  let maxField=0,maxRGB=0,checks=0;
+  for(const envelope of [text,altered]){
+    const o=await openSeatResearchBundle(envelope),gpu=await compileSeatAnalyticPacket(envelope);
+    for(let j=0;j<gpu.ids.length;j++){
+      const sub=structuredClone(o.package);sub.model.contributions=[sub.model.contributions[j]];
+      const ref=preparePackage(sub,o.resolveVolume);
+      for(let z=0;z<16;z++)for(let y=0;y<16;y++)for(let x=0;x<16;x++){
+        const p=[Math.fround(2+(x+.37)*1.25),Math.fround(2+(y+.41)*1.25),Math.fround(-1+(z+.43)*1.5)];
+        const n=[0,0,0];n[(x+y+z)%3]=(x%2)?1:-1;
+        const want=ref(p).value,actual=sampleAnalyticPacket(gpu.data,j,p,n),rgb=o.color(gpu.ids[j],p,n).rgb;
+        maxField=Math.max(maxField,Math.abs(want-actual[0]));
+        assert.ok(Math.abs(want-actual[0])<1e-4);
+        for(let c=0;c<3;c++){maxRGB=Math.max(maxRGB,Math.abs(rgb[c]-actual[c+1]));assert.ok(Math.abs(rgb[c]-actual[c+1])<.02)}
+        checks++;
+      }
+    }
+  }
+  const geometryOnly=await compileSeatAnalyticPacket(mutate(p=>{p.generation.parameters.upright_center=[0,0,0]}));
+  assert.deepEqual(geometryOnly.data,packet.data);
+  const colorOnly=await compileSeatAnalyticPacket(mutate((p,a)=>{a.parts.upright.coefficients[0][0]+=3}));
+  assert.equal(colorOnly.model,packet.model);assert.notEqual(colorOnly.appearance,packet.appearance);
+  assert.notDeepEqual(colorOnly.data,packet.data);
+  for(let i=0;i<packet.ids.length;i++)assert.deepEqual(colorOnly.data.slice(i*48,i*48+12),packet.data.slice(i*48,i*48+12));
+  const unsupported=mutate(p=>{
+    const f=p.model.contributions.find(c=>c.id==="stem").field.program;
+    f.nodes.push({id:"extra",op:"constant",type:"length",value:1});
+  });
+  await assert.rejects(()=>compileSeatAnalyticPacket(unsupported),/E_ANALYTIC_SUBSET/);
+  console.log("STUDIO_A5A_ANALYTIC_PACKET_PASS",JSON.stringify({checks,maxField,maxRGB,bytes:packet.data.byteLength}));
 });

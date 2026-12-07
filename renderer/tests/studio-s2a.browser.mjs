@@ -762,6 +762,59 @@ try{
       assert.equal(await gallery.locator("#gallery-directory").isDisabled(),false);
       console.log("STUDIO_A4C_AUTONOMOUS_SEAT_PASS",JSON.stringify({colors:seatColors,sourceIndependent:true,sharedViewer:true,exportDisabled:true}));
 
+      // A5a: one model-parameter shader, diagnostic readback only.
+      const analytic=await gallery.evaluate(async()=>{
+        const {buildSeatResearchBundle,compileSeatAnalyticPacket,sampleAnalyticPacket,analyticPacketShader}=await import("/r05-view.mjs");
+        const packet=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
+        const alternate=packet.data.slice(),part=packet.ids.indexOf("upright"),k=part*48;
+        alternate.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);
+        alternate[k+20]+=3;
+        const adapter=await navigator.gpu?.requestAdapter();if(!adapter)throw Error("A5A_NO_ADAPTER");
+        const device=await adapter.requestDevice(),buffers=[];
+        try{
+          const module=device.createShaderModule({code:analyticPacketShader});
+          const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==="error");
+          if(errors.length)throw Error(errors.map(e=>e.message).join("\n"));
+          const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"diagnostic"}});
+          const raw=[];
+          for(let j=0;j<packet.ids.length;j++)for(let z=0;z<8;z++)for(let y=0;y<8;y++)for(let x=0;x<8;x++){
+            const n=[0,0,0];n[(x+y+z)%3]=x%2?1:-1;
+            raw.push(2+(x+.37)*2.5,2+(y+.41)*2.5,-1+(z+.43)*3,j,...n,0);
+          }
+          const queries=new Float32Array(raw),count=queries.length/8;
+          const buffer=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b};
+          const input=buffer(packet.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+            query=buffer(queries.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+            output=buffer(count*16,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),
+            read=buffer(count*16,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+          device.queue.writeBuffer(query,0,queries);
+          const bind=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+            {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:query}},{binding:2,resource:{buffer:output}}]});
+          let maxField=0,maxRGB=0,changed=0,previous;
+          for(const data of [packet.data,alternate]){
+            device.queue.writeBuffer(input,0,data);
+            const encoder=device.createCommandEncoder(),pass=encoder.beginComputePass();
+            pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();
+            encoder.copyBufferToBuffer(output,0,read,0,count*16);device.queue.submit([encoder.finish()]);
+            await read.mapAsync(GPUMapMode.READ);const result=new Float32Array(read.getMappedRange().slice(0));read.unmap();
+            for(let i=0;i<count;i++){
+              const q=queries.subarray(i*8,i*8+8),expected=sampleAnalyticPacket(data,q[3],Array.from(q.subarray(0,3)),Array.from(q.subarray(4,7)));
+              for(let c=0;c<4;c++){
+                const v=result[4*i+c],error=Math.abs(v-expected[c]);
+                if(!Number.isFinite(v)||error>(c===0?1e-4:.02))throw Error("A5A_PARITY "+i+" "+c+" "+error);
+                if(c===0)maxField=Math.max(maxField,error);else maxRGB=Math.max(maxRGB,error);
+                if(previous&&v!==previous[4*i+c])changed++;
+              }
+            }
+            previous=result;
+          }
+          if(!changed)throw Error("A5A_PARAMETER_CHANGE");
+          return {queries:count*2,bytes:packet.data.byteLength,maxField,maxRGB,changed};
+        }finally{for(const b of buffers)b.destroy();device.destroy()}
+      });
+      console.log("STUDIO_A5A_PARAMETERIZED_GPU_PASS",JSON.stringify(analytic));
+
+
       // Exercise exactly the same published module with a public synthetic
       // catalog entry. Only the data literal is changed, not rendering or WASM.
       const nativeReport=JSON.parse(await g1Save(g1Page,'#downloads button:text-is("report.json")'));
