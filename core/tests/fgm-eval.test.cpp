@@ -3,6 +3,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <iostream>
@@ -282,6 +283,112 @@ void test_mars27_micro(const Json& pkg){
   std::cout<<"MARS27_MICRO_CORE_PASS: 4096 local, 76800 global points, 3 negative cases\n";
 }
 
+// A4a: исследовательская геометрия осевой оболочки, не новый op FGM.
+struct AxisSector {
+  Point center, half;
+  double ratio, angle;
+};
+
+double axis_sector_field(const AxisSector& s,const Point& p){
+  const double x=(p[0]-s.center[0])/s.half[0],y=(p[1]-s.center[1])/s.half[1];
+  const double r=std::hypot(x,y), scale=std::min(s.half[0],s.half[1]);
+  const double theta=s.angle*std::acos(-1.0)/180.0;
+  const double cut=s.angle==90?x:std::sin(theta)*x+std::cos(theta)*std::abs(y);
+  return std::max({scale*(r-1),scale*(s.ratio-r),std::abs(p[2]-s.center[2])-s.half[2],scale*cut});
+}
+
+bool axis_sector_inside(const AxisSector& s,const Point& p){
+  const double x=(p[0]-s.center[0])/s.half[0],y=(p[1]-s.center[1])/s.half[1];
+  const double r2=x*x+y*y,angle=std::atan2(std::abs(y),-x)*180.0/std::acos(-1.0);
+  return r2>s.ratio*s.ratio&&r2<1&&std::abs(p[2]-s.center[2])<s.half[2]&&angle<s.angle;
+}
+
+int axis_sector_witness(){
+  const std::array<AxisSector,3> profiles{{{{11,12,13.75},{5.75,5.75,8.5},.65,52.5},{{11,11.875,13.25},{6.125,5,8.75},.66,56.25},{{0,0,0},{3,5,2},.5,90}}};
+  int count=0;
+  for(const auto& s:profiles){
+    const double theta=s.angle*std::acos(-1.0)/180;
+    for(int i=0;i<64;++i)for(int j=0;j<64;++j)for(int k=0;k<8;++k){
+      const Point p{s.center[0]+s.half[0]*(-1.25+(i+.37)*2.5/64),s.center[1]+s.half[1]*(-1.25+(j+.41)*2.5/64),s.center[2]+s.half[2]*(-1.25+(k+.43)*2.5/8)};
+      check((axis_sector_field(s,p)<0)==axis_sector_inside(s,p),"Полярный оракул сектора");
+      ++count;
+    }
+    auto point=[&](double r,double a,double z){return Point{s.center[0]-s.half[0]*r*std::cos(a),s.center[1]+s.half[1]*r*std::sin(a),s.center[2]+z*s.half[2]};};
+    const double mid=(1+s.ratio)/2,e=1e-6;
+    for(double a:{-theta*.5,0.0,theta*.5}){
+      check(std::abs(axis_sector_field(s,point(1,a,0)))<1e-12,"Внешняя граница");
+      check(axis_sector_field(s,point(1-e,a,0))<0&&axis_sector_field(s,point(1+e,a,0))>0,"Стороны внешней границы");
+      check(std::abs(axis_sector_field(s,point(s.ratio,a,0)))<1e-12,"Внутренняя граница");
+      check(axis_sector_field(s,point(s.ratio+e,a,0))<0&&axis_sector_field(s,point(s.ratio-e,a,0))>0,"Стороны внутренней границы");
+    }
+    for(double sign:{-1.0,1.0}){
+      check(std::abs(axis_sector_field(s,point(mid,sign*theta,0)))<1e-12,"Угловая граница");
+      check(axis_sector_field(s,point(mid,sign*(theta-e),0))<0&&axis_sector_field(s,point(mid,sign*(theta+e),0))>0,"Стороны угловой границы");
+      check(std::abs(axis_sector_field(s,point(mid,0,sign)))<1e-12,"Торцевая граница");
+      check(axis_sector_field(s,point(mid,0,sign*(1-e)))<0&&axis_sector_field(s,point(mid,0,sign*(1+e)))>0,"Стороны торцевой границы");
+    }
+    check(axis_sector_field(s,s.center)>0,"Полая ось");
+  }
+  return count;
+}
+
+void test_mars27_sector(const Json& pkg){
+  // SHA-256 UTF-8 без перевода строки:
+  // fgm_axis_sector_fixture/1;center=11,12,13.75;half=5.75,5.75,8.5;inner_ratio=0.65;half_angle_deg=52.5
+  const std::string digest="42a67a7d1d4ad54a2bb16232ef4f8ab9ccec78cc2ecd6f49e13f2be2022189cb";
+  const AxisSector sector{{11,12,13.75},{5.75,5.75,8.5},.65,52.5};
+  auto candidate=pkg;
+  candidate["generation"]={{"algorithm","mars27_sector_fixture"},{"version","0.1.0"},
+    {"parameters",Json::object()},{"resources",{{"source",digest}}}};
+  candidate["model"]["seed"]=digest;
+  candidate["model"]["volumes"]={{"source",{{"format","axis_sector_fixture"},{"sha256",digest}}}};
+  auto contribution=[](const char* id,Json geometry){
+    return Json{{"id",id},{"material","stone"},{"priority",0},{"field",std::move(geometry)}};
+  };
+  candidate["model"]["contributions"]=Json::array({
+    contribution("lower_plate",plate({12.1875,11.6875,.875},1,false)),
+    contribution("upper_plate",plate({12.125,11.875,6.75},2.625,false)),
+    contribution("upright",volume_field()),
+    contribution("stem",translated_box({12.3125,12,3.0625},{1.25,1.25,1.3125}))
+  });
+  const fgm::VolumeResolver resolve=[&](const fgm::VolumeDescriptor& d)->fgm::VolumeSampler{
+    if(d.format!="axis_sector_fixture"||d.sha256!=digest)throw fgm::Error("E_VOLUME");
+    return [sector](const Point& p){return axis_sector_field(sector,p);};
+  };
+  const auto model=Evaluator::from_package(candidate.dump(),resolve);
+  auto reversed=candidate;
+  auto& items=reversed["model"]["contributions"];
+  std::reverse(items.begin(),items.end());
+  const auto replay=Evaluator::from_package(reversed.dump(),resolve);
+  auto inside=[&](const Point& p){
+    const auto ball=[&](Point c,double h){
+      const double x=p[0]-c[0],y=p[1]-c[1],z=p[2]-c[2];
+      return x*x+y*y+z*z<6.75*6.75&&std::abs(z)<h;
+    };
+    return ball({12.1875,11.6875,.875},1)||ball({12.125,11.875,6.75},2.625)||
+      axis_sector_inside(sector,p)||(std::abs(p[0]-12.3125)<1.25&&
+      std::abs(p[1]-12)<1.25&&std::abs(p[2]-3.0625)<1.3125);
+  };
+  const int count=axis_sector_witness();
+  check(count==98304,"Размер корпуса полярного оракула");
+  for(int i=0;i<40;++i)for(int j=0;j<40;++j)for(int k=0;k<48;++k){
+    const Point p{2+(i+.37)/2,2+(j+.41)/2,-1+(k+.43)/2};
+    const auto value=model.sample_local(p);
+    check((value.value<0)==inside(p),"Глобальная модель сиденья");
+    check(value==replay.sample_local(p),"Независимость порядка вкладов");
+  }
+  check(model.sample_local({11-5.75*.8,12,18}).value<0,"Вещество спинки");
+  check(model.sample_local({11,12,18}).value>0,"Полость спинки");
+  rejects("E_VOLUME",[&]{Evaluator::from_package(candidate.dump());});
+  auto bad=candidate;
+  bad["model"]["volumes"]["source"]["sha256"]=std::string(64,'0');
+  rejects("E_VOLUME",[&]{Evaluator::from_package(bad.dump(),resolve);});
+  bad=candidate;
+  bad["model"]["volumes"]["source"]["format"]="wrong";
+  rejects("E_VOLUME",[&]{Evaluator::from_package(bad.dump(),resolve);});
+  std::cout<<"MARS27_AXIS_SECTOR_CORE_PASS: "<<count<<" polar, 76800 global points, 3 negative cases\n";
+}
+
 void test_invalid(const Json& pkg) {
   for (const std::string bytes : {"{,}", "{\"a\":1,\"\\u0061\":2}", "\xEF\xBB\xBF{}", "\xC0\xAF"}) {
     rejects("E_JSON", [&] { Evaluator::from_package(bytes); });
@@ -333,6 +440,7 @@ int main(int argc, char** argv) {
     test_operations(pkg);
     test_volumes(pkg);
     test_mars27_micro(pkg);
+    test_mars27_sector(pkg);
     test_invalid(pkg);
     std::cout << "FGM C05: проверки пакета, выборки и диагностики пройдены\n";
   } catch (const std::exception& error) {
