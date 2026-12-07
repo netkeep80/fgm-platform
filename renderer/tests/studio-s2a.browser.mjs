@@ -990,7 +990,7 @@ try{
       const analyticRays=await gallery.evaluate(({detailText,motifText})=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -1149,15 +1149,15 @@ try{
         rounded(packet(box),roundData(.125,[1,-.4,1,1,0,0])),
         rounded(packet(ring,part(1,[0,0,-1.7],[.8,.8,.5])),roundData(),roundData(0))];
       let checked=0,gpuHits=0,gpuMisses=0,gpuUnknown=0,cpuUnknown=0,ambiguous=0,roundMaxDepth=0,roundMaxNormal=0,roundMaxRGB=0,roundMaxWork=0;
-      const makePipe=async code=>{
+      const makePipe=async (code,entry="sampleRoundedRay")=>{
         const m=device.createShaderModule({code});const errors=(await m.getCompilationInfo()).messages.filter(m=>m.type==="error");
         if(errors.length)throw Error("A8B3B_WGSL "+errors.map(e=>e.lineNum+":"+e.linePos+" "+e.message).join("\n"));
-        return device.createComputePipelineAsync({layout:"auto",compute:{module:m,entryPoint:"sampleRoundedRay"}});
+        return device.createComputePipelineAsync({layout:"auto",compute:{module:m,entryPoint:entry}});
       };
       const roundPipe=await makePipe(roundedAnalyticRayShader),motifRoundPipe=await makePipe(roundedMotifRayShader);
       async function runRounded(p,rays,pipe=roundPipe,strict=false){
         const buffers=[];try{
-          const raw=new Float32Array(rays.flatMap(([o,d])=>[...o,0,...d,0])),count=rays.length;
+          const raw=new Float32Array(rays.flatMap(([o,d,limit=0])=>[...o,0,...d,limit])),count=rays.length;
           const buffer=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b};
           const input=buffer(p.geometry.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
             round=buffer(p.rounding.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
@@ -1172,7 +1172,7 @@ try{
           await read.mapAsync(GPUMapMode.READ);const result=new Float32Array(read.getMappedRange().slice(0));read.unmap();
           for(let i=0;i<count;i++){
             const q=raw.subarray(i*8,i*8+8),o=Array.from(q.subarray(0,3)),d=Array.from(q.subarray(4,7)),mag=Math.hypot(...d);
-            const want=traceRoundedAnalyticPacket(p,o,d),v=result.subarray(i*16,i*16+16),expected={MISS:0,HIT:1,UNRESOLVED:2}[want.status];
+            const want=traceRoundedAnalyticPacket(p,o,d,{budget:q[7]||256}),v=result.subarray(i*16,i*16+16),expected={MISS:0,HIT:1,UNRESOLVED:2}[want.status];
             const fail=reason=>{throw Error("A8B3B "+reason+" "+JSON.stringify({i,o,d,want,actual:Array.from(v)}))};
             if(!Array.from(v).every(Number.isFinite)||![0,1,2].includes(v[0])||v[3]<0||v[3]>256)fail("status/work");
             if(strict&&v[0]!==expected)fail("strict status");
@@ -1201,8 +1201,21 @@ try{
         }
       }
       for(const p of cases)await runRounded(p,gridRays);
+      // Fixed oblique corpus with mask transition and mixed ownership.
+      let randomState=0x5fa854;
+      const rand=()=>{randomState=(Math.imul(randomState,1664525)+1013904223)>>>0;return randomState/4294967296};
+      const vector=()=>Array.from({length:3},()=>rand()*2-1);
+      const unit=v=>{const l=Math.hypot(...v);return v.map(x=>x/l)};
+      const oblique=[];
+      for(let i=0;i<160;i++){
+        const o=unit(vector()).map(x=>x*5),target=vector().map(x=>x*2.7),d=unit(target.map((x,j)=>x-o[j]));
+        oblique.push([o,d]);
+      }
+      for(const p of cases)await runRounded(p,oblique);
       const corners=await runRounded(cases[0],[[[3,.98,0],[-1,0,0]],[[3,0,0],[-2,0,0]],[[0,0,0],[1,0,0]],[[3,1,0],[-1,0,0]],[[3,1.01,0],[-1,0,0]]],roundPipe,true);
       if(Math.abs(corners[1]-2.045)>.0001||Math.abs(corners[4]-2/Math.sqrt(13))>.003||Math.abs(corners[5]-3/Math.sqrt(13))>.003)throw Error("A8B3B_CORNER");
+      const limited=await runRounded(cases[0],[[[3,.98,0],[-1,0,0],1]],roundPipe,true);
+      if(limited[0]!==2||limited[3]!==1)throw Error("A8B3B_BUDGET");
       await runRounded(cases[2],[[[-.5,0,3],[0,0,-1]]],roundPipe,true);
       await runRounded(rounded(packet(box,box),roundData(),roundData()),[[[3,0,0],[-1,0,0]]],roundPipe,true);
       const mr=rounded(motif,...motif.ids.map(()=>roundData()));
@@ -1212,7 +1225,43 @@ try{
         for(let y=0;y<12;y++)for(let x=0;x<16;x++){const {o,d}=cam(x,y);motifRays.push([o,d]);}
       }
       await runRounded(mr,motifRays,motifRoundPipe);
-      const roundedGrid={checked,gpuHits,gpuMisses,gpuUnknown,cpuUnknown,ambiguous,roundMaxDepth,roundMaxNormal,roundMaxRGB,roundMaxWork};
+      // Direct field and normal parity, independent of the ray search.
+      const pointPipe=await makePipe(roundedAnalyticRayShader,"sampleRoundedPoint");
+      let pointCount=0,pointRegular=0,pointUnknown=0,maxPointField=0,maxPointNormal=0;
+      for(const p of cases){
+        const buffers=[];try{
+          const values=[];
+          for(let j=0;j<p.geometry.ids.length;j++)for(let x=0;x<8;x++)for(let y=0;y<8;y++)for(let z=0;z<8;z++)
+            values.push((x-3.57)*.61,(y-3.31)*.63,(z-3.19)*.59,j,0,0,0,0);
+          const raw=new Float32Array(values),count=raw.length/8;
+          const buffer=(size,usage)=>{const b=device.createBuffer({size,usage});buffers.push(b);return b};
+          const model=buffer(p.geometry.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+            round=buffer(p.rounding.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+            query=buffer(raw.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
+            result=buffer(count*32,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_SRC),
+            read=buffer(count*32,GPUBufferUsage.COPY_DST|GPUBufferUsage.MAP_READ);
+          device.queue.writeBuffer(model,0,p.geometry.data);device.queue.writeBuffer(round,0,p.rounding);device.queue.writeBuffer(query,0,raw);
+          const bind=device.createBindGroup({layout:pointPipe.getBindGroupLayout(0),entries:[
+            {binding:0,resource:{buffer:model}},{binding:1,resource:{buffer:query}},{binding:2,resource:{buffer:result}},{binding:4,resource:{buffer:round}}]});
+          const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(pointPipe);pass.setBindGroup(0,bind);
+          pass.dispatchWorkgroups(Math.ceil(count/64));pass.end();enc.copyBufferToBuffer(result,0,read,0,count*32);device.queue.submit([enc.finish()]);
+          await read.mapAsync(GPUMapMode.READ);const resultValues=new Float32Array(read.getMappedRange());
+          for(let i=0;i<count;i++){
+            const q=raw.subarray(i*8,i*8+8),v=resultValues.subarray(i*8,i*8+8),ref=sampleRoundedAnalyticPacket(p,q[3],Array.from(q.subarray(0,3)));
+            if(!Array.from(v).every(Number.isFinite)||Math.abs(v[0]-ref.value)>1e-5)throw Error("A8B3B_POINT_FIELD "+JSON.stringify({q:Array.from(q),v:Array.from(v),ref}));
+            maxPointField=Math.max(maxPointField,Math.abs(v[0]-ref.value));pointCount++;
+            if(ref.normal&&v[7]===1){
+              const e=Math.hypot(...ref.normal.map((x,j)=>x-v[4+j]));
+              if(e>.001)throw Error("A8B3B_POINT_NORMAL "+JSON.stringify({q:Array.from(q),v:Array.from(v),ref}));
+              pointRegular++;maxPointNormal=Math.max(maxPointNormal,e);
+            }else pointUnknown++;
+          }
+          read.unmap();
+        }finally{for(const buffer of buffers)buffer.destroy();}
+      }
+      if(pointRegular<pointCount*.9)throw Error("A8B3B_POINT_COVERAGE");
+      const roundedGrid={checked,gpuHits,gpuMisses,gpuUnknown,cpuUnknown,ambiguous,roundMaxDepth,roundMaxNormal,roundMaxRGB,roundMaxWork,
+        pointCount,pointRegular,pointUnknown,maxPointField,maxPointNormal,budgetReject:true};
       if(gpuHits<300||gpuMisses<1000||gpuUnknown>checked*.25||ambiguous>checked*.03)throw Error("A8B3B_COVERAGE "+JSON.stringify(roundedGrid));
       return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,roundedGrid,adapter:adapter.info?.architecture};
     }finally{device.destroy()}

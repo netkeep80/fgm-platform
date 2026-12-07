@@ -2235,7 +2235,7 @@ fn rrDerivative(a:Part,r:RrData,dir:vec3f,span:f32,aa:RrValue,zz:RrValue,mm:RrVa
   return RrBound(upper+guard,!singular&&(!hardUsed||hardCount==1u));
 }
 fn rrUnknown()->RrHit{return RrHit(2u,0,0,vec3f(0));}
-fn rrSearch(a:Part,r:RrData,o:vec3f,dir:vec3f,span:RrSpan,work:ptr<function,u32>)->RrHit{
+fn rrSearch(a:Part,r:RrData,o:vec3f,dir:vec3f,span:RrSpan,work:ptr<function,u32>,limit:u32)->RrHit{
   let q0=o-a.v[0].xyz;let kind=u32(a.v[0].w);
   let guard=2e-7*(1.0+max(abs(q0.x),max(abs(q0.y),abs(q0.z)))+span.hi);
   let tol=max(0.0001,8.0*guard);
@@ -2249,10 +2249,10 @@ fn rrSearch(a:Part,r:RrData,o:vec3f,dir:vec3f,span:RrSpan,work:ptr<function,u32>
   loop{
     if(top==0u){break;}
     top--;var lo=stack[top].x;var hi=stack[top].y;var level=levels[top];
-    if((*work)>=256u){return rrUnknown();}
+    if((*work)>=limit){return rrUnknown();}
     let mid=(lo+hi)*0.5;let M=rrEval(a,r,q0+mid*dir);(*work)++;
     if(M.value>L*(hi-lo)*0.5+guard){continue;}
-    if((*work)>254u){return rrUnknown();}
+    if((*work)+2u>limit){return rrUnknown();}
     var A=rrEval(a,r,q0+lo*dir);var Z=rrEval(a,r,q0+hi*dir);(*work)+=2u;
     if(A.value< -guard){return rrUnknown();}
     let bound=rrDerivative(a,r,dir,hi-lo,A,Z,M,L0,guard);
@@ -2261,20 +2261,20 @@ fn rrSearch(a:Part,r:RrData,o:vec3f,dir:vec3f,span:RrSpan,work:ptr<function,u32>
       if(A.value>guard&&Z.value< -guard){
         loop{
           if(hi-lo<=tol){break;}
-          if(level>=24u||(*work)>=256u){return rrUnknown();}
+          if(level>=24u||(*work)>=limit){return rrUnknown();}
           level++;
           let t=(lo+hi)*0.5;let V=rrEval(a,r,q0+t*dir);(*work)++;
           if(V.value>guard){lo=t;A=V;}
           else if(V.value< -guard){hi=t;Z=V;}
           else{
-            if((*work)>254u){return rrUnknown();}
+            if((*work)+2u>limit){return rrUnknown();}
             let l=max(lo,t-tol*0.49);let z=min(hi,t+tol*0.49);
             let B=rrEval(a,r,q0+l*dir);let C=rrEval(a,r,q0+z*dir);(*work)+=2u;
             if(B.value<=guard||C.value>= -guard){return rrUnknown();}
             lo=l;hi=z;A=B;Z=C;
           }
         }
-        if((*work)>=256u){return rrUnknown();}
+        if((*work)>=limit){return rrUnknown();}
         let R=rrEval(a,r,q0+((lo+hi)*0.5)*dir);(*work)++;
         if(R.normal.w==0.0||!rrDerivative(a,r,dir,hi-lo,A,Z,R,L0,guard).regular){return rrUnknown();}
         return RrHit(1u,lo,hi,R.normal.xyz);
@@ -2290,9 +2290,9 @@ struct RrResult { summary:vec4f, normal:vec4f, color:vec4f, bracket:vec4f }
 fn rrStatus(code:u32,work:u32)->RrResult{
   return RrResult(vec4f(f32(code),-1,-1,f32(work)),vec4f(0),vec4f(0),vec4f(0));
 }
-fn traceRoundedRay(o:vec3f,d:vec3f)->RrResult{
+fn traceRoundedRay(o:vec3f,d:vec3f,limit:u32)->RrResult{
   let n=arrayLength(&parts);let mag=length(d);
-  if(!(mag>=1e-6&&mag<=512.0)||!all(abs(o)<=vec3f(512))||n==0u||n>16u||arrayLength(&roundingParts)!=n){return rrStatus(2u,0u);}
+  if(!(mag>=1e-6&&mag<=512.0)||!all(abs(o)<=vec3f(512))||n==0u||n>16u||arrayLength(&roundingParts)!=n||limit==0u||limit>256u){return rrStatus(2u,0u);}
   let dir=d/mag;var spans:array<RrSpan,16>;var count=0u;
   for(var i=0u;i<n;i++){
     let a=parts[i];let r=roundingParts[i];let kind=u32(a.v[0].w);
@@ -2317,7 +2317,7 @@ fn traceRoundedRay(o:vec3f,d:vec3f)->RrResult{
   var work=0u;var best=RrHit(0u,0,0,vec3f(0));var owner=0u;
   for(var i=0u;i<count;i++){
     let span=spans[i];if(best.code==1u&&span.lo>best.hi+0.0003){break;}
-    let hit=rrSearch(parts[span.partIndex],roundingParts[span.partIndex],o,dir,span,&work);
+    let hit=rrSearch(parts[span.partIndex],roundingParts[span.partIndex],o,dir,span,&work,limit);
     if(hit.code==2u){return rrStatus(2u,work);}
     if(hit.code==0u){continue;}
     if(best.code==0u||hit.hi<best.lo-0.0003){best=hit;owner=span.partIndex;}
@@ -2331,9 +2331,17 @@ fn traceRoundedRay(o:vec3f,d:vec3f)->RrResult{
 @compute @workgroup_size(64)
 fn sampleRoundedRay(@builtin(global_invocation_id) id:vec3u){
   if(id.x>=arrayLength(&queries)||id.x>=arrayLength(&results)/4u){return;}
-  let q=queries[id.x];let hit=traceRoundedRay(q.p.xyz,q.n.xyz);
+  let q=queries[id.x];let limit=select(256u,u32(q.n.w),q.n.w>0.0);let hit=traceRoundedRay(q.p.xyz,q.n.xyz,limit);
   results[4u*id.x]=hit.summary;results[4u*id.x+1u]=hit.normal;
   results[4u*id.x+2u]=hit.color;results[4u*id.x+3u]=hit.bracket;
+}
+@compute @workgroup_size(64)
+fn sampleRoundedPoint(@builtin(global_invocation_id) id:vec3u){
+  if(id.x>=arrayLength(&queries)||id.x>=arrayLength(&results)/2u){return;}
+  let q=queries[id.x];let j=u32(q.p.w);
+  if(j>=arrayLength(&parts)||j>=arrayLength(&roundingParts)){return;}
+  let a=parts[j];let v=rrEval(a,roundingParts[j],q.p.xyz-a.v[0].xyz);
+  results[2u*id.x]=vec4f(v.value,v.m,0,0);results[2u*id.x+1u]=v.normal;
 }
 `;
 export const roundedMotifRayShader=withMotifShader(roundedAnalyticRayShader);
