@@ -775,7 +775,7 @@ try{
       assert.equal(await canvas.getAttribute("data-revision"),"mars27_curved_a4b");
       assert.equal(await gallery.locator("#gallery-status").getAttribute("data-state"),"AUTONOMOUS");
       assert.equal(await gallery.locator("#gallery-directory").isDisabled(),true);
-      assert.equal(await gallery.locator("#gallery-export").isDisabled(),true);
+      assert.equal(await gallery.locator("#gallery-export").isDisabled(),false);
       assert.equal(await gallery.locator("#gallery-micro").isDisabled(),true);
       assert.equal(await gallery.locator("#gallery-compare").isDisabled(),true);
       assert.equal(await canvas.isVisible(),true);assert.equal(await gpuCanvas.isVisible(),false);
@@ -792,8 +792,51 @@ try{
       await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
       assert.equal(await digestFrame(),startFrame);
       assert.equal(await gallery.locator("#gallery-directory").isDisabled(),false);
-      console.log("STUDIO_A4C_AUTONOMOUS_SEAT_PASS",JSON.stringify({colors:seatColors,sourceIndependent:true,sharedViewer:true,exportDisabled:true}));
-      await chooseBackend("auto");
+      console.log("STUDIO_A4C_AUTONOMOUS_SEAT_PASS",JSON.stringify({colors:seatColors,sourceIndependent:true,sharedViewer:true,exportEnabled:true}));
+      // A6: export exact admitted bytes, generic one-part model and independent color identity.
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_curved_a4b"));
+      await summary.click();
+      const seatBundle=await g1Save(gallery,"#gallery-export");await summary.click();
+      const original=Buffer.from(await gallery.evaluate(async()=>{
+        const {buildSeatResearchBundle}=await import("/r05-view.mjs");return await buildSeatResearchBundle();
+      }));
+      assert.deepEqual(seatBundle,original);
+      const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+        "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+      const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+      function variant(rgb){
+        const b=JSON.parse(seatBundle),p=JSON.parse(b.package),a=JSON.parse(b.appearance),c=p.model.contributions.find(x=>x.id==="stem");
+        c.id="custom_box";p.model.contributions=[c];p.model.volumes={};b.resources={};
+        b.format="fgm-analytic-bundle/1";a.format="fgm-analytic-appearance/1";a.parts={custom_box:a.parts.stem};a.unobserved_rgb=rgb;
+        a.model=hash(canonical(["fgm:model:1",{format:p.format,interpreter:p.interpreter,model:p.model}]));
+        b.package=canonical(p);b.appearance=canonical(a);b.appearance_sha256=hash(b.appearance);
+        return Buffer.from(canonical(b));
+      }
+      const imported=variant([230,20,50]),recolored=variant([20,210,90]),input=gallery.locator("#gallery-import"),importStatus=gallery.locator("#gallery-import-status");
+      const countOptions=()=>gallery.locator("#gallery-select option").count();
+      const startCount=await countOptions();
+      const upload=async(bytes,name)=>input.setInputFiles({name,mimeType:"application/json",buffer:bytes});
+      await change(()=>upload(imported,"custom.json"));
+      const id="import_"+hash(imported);assert.equal(await canvas.getAttribute("data-revision"),id);
+      assert.equal(await importStatus.getAttribute("data-state"),"READY");assert.equal(await countOptions(),startCount+1);
+      const customFrame=await digestFrame();assert.notEqual(customFrame,seatStart);
+      await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),imported);await summary.click();
+      await change(()=>upload(imported,"duplicate.json"));assert.equal(await countOptions(),startCount+1);assert.equal(await digestFrame(),customFrame);
+      await upload(Buffer.from("invalid"),"broken.json");await gallery.waitForFunction(()=>document.querySelector("#gallery-import-status").dataset.state==="ERROR");
+      assert.equal(await canvas.getAttribute("data-revision"),id);assert.equal(await countOptions(),startCount+1);assert.equal(await digestFrame(),customFrame);
+      await change(()=>upload(recolored,"recolored.json"));assert.equal(await countOptions(),startCount+2);assert.notEqual(await digestFrame(),customFrame);
+      await change(()=>gallery.locator("#gallery-select").selectOption(id));assert.equal(await digestFrame(),customFrame);
+      await changeGpu(()=>chooseBackend("auto"));assert.equal(await gpuCanvas.getAttribute("data-revision"),id);
+      const customGpu=await gpuCanvas.screenshot();assert.notDeepEqual(customGpu,seatGpuStart);
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));assert.equal(await digestFrame(),startFrame);
+      const fresh=await network.context.newPage();
+      try{
+        await fresh.goto(url+"/#models");
+        await fresh.locator("#gallery-import").setInputFiles({name:"portable.json",mimeType:"application/json",buffer:imported});
+        await fresh.waitForFunction(id=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.revision===id},id,{timeout:60000});
+        assert.deepEqual(await fresh.locator("#gallery-gpu-preview").screenshot(),customGpu);
+      }finally{await fresh.close()}
+      console.log("STUDIO_A6_IMPORT_EXPORT_PASS",JSON.stringify({bytes:imported.length,distinctColors:true,duplicate:true,atomicReject:true,exactExport:true,freshPage:true,sharedViewer:true}));
 
       // A5a: one model-parameter shader, diagnostic readback only.
       const analytic=await gallery.evaluate(async()=>{

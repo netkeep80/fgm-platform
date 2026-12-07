@@ -1267,6 +1267,10 @@ const seatFinite=x=>Number.isFinite(x)&&Math.abs(x)<=512;
 function seatReadCanonical(text,code){
   seatNeed(typeof text==="string"&&text.length<=65536,code);
   let x;try{x=JSON.parse(text)}catch{throw Error(code)}
+  // Bound nesting before recursive canonicalization of untrusted JSON.
+  const stack=[[x,0]];let count=0;
+  while(stack.length){const [v,d]=stack.pop();seatNeed(d<=32&&++count<=20000,code);
+    if(v!==null&&typeof v==="object")for(const child of Object.values(v))stack.push([child,d+1]);}
   seatNeed(seatCanonical(x)===text,code);
   return x;
 }
@@ -1329,23 +1333,35 @@ export async function buildSeatResearchBundle(){
 export async function openSeatResearchBundle(text){
   const code="E_SEAT_BUNDLE",b=seatReadCanonical(text,code);
   seatFields(b,["format","package","resources","appearance","appearance_sha256"],code);
-  seatNeed(b.format==="fgm-seat-bundle/0"&&seatDigest(b.appearance_sha256),code);
+  const legacy=b.format==="fgm-seat-bundle/0";
+  seatNeed((legacy||b.format==="fgm-analytic-bundle/1")&&seatDigest(b.appearance_sha256),code);
   const pkg=seatReadCanonical(b.package,code),a=seatReadCanonical(b.appearance,code);
   seatFields(pkg,["format","interpreter","model","generation"],code);
   seatFields(pkg.model,["contributions","seed","volumes"],code);
   seatNeed(pkg.format==="fgm-package/1"&&pkg.interpreter==="fgm-0/1",code);
-  // Only the candidate's one volume format is admitted. Core validates all
-  // programs, bindings, contributions, generation and canonical package bytes.
-  seatFields(pkg.model.volumes,["sector"],code);
-  const d=pkg.model.volumes.sector;
-  seatFields(d,["format","sha256"],code);seatNeed(seatDigest(d.sha256),code);
-  seatFields(b.resources,[d.sha256],code);
-  const sample=await prepareSeatSectorResource(d,b.resources[d.sha256]);
+  // Detached resource closure: all declared bytes and no extras.
+  const record=v=>v!==null&&typeof v==="object"&&!Array.isArray(v);
+  seatNeed(record(pkg.model.volumes)&&record(b.resources)&&seatDigest(pkg.model.seed),code);
+  const volumeNames=Object.keys(pkg.model.volumes);
+  seatNeed(volumeNames.length<=16&&(!legacy||(volumeNames.length===1&&volumeNames[0]==="sector")),code);
+  const descriptors=new Map(),samples=new Map();
+  for(const name of volumeNames){
+    const d=pkg.model.volumes[name];seatNeed(identifier(name),code);
+    seatFields(d,["format","sha256"],code);seatNeed(d.format==="axis_sector_v1"&&seatDigest(d.sha256),code);
+    descriptors.set(d.sha256,d);
+  }
+  seatFields(b.resources,Array.from(descriptors.keys()),code);
+  for(const [digest,d] of descriptors)samples.set(digest,await prepareSeatSectorResource(d,b.resources[digest]));
+  const g=pkg.generation;
+  seatFields(g,["algorithm","version","parameters","resources"],code);
+  seatNeed(identifier(g.algorithm)&&typeof g.version==="string"&&/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(g.version)&&record(g.parameters)&&record(g.resources),code);
+  for(const [key,value] of Object.entries(g.parameters))seatNeed(identifier(key)&&(Number.isFinite(value)||seatVector(value,Number.isFinite)),code);
+  for(const [key,value] of Object.entries(g.resources))seatNeed(identifier(key)&&seatDigest(value),code);
   const model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
   seatFields(a,["format","algorithm","version","seed","model","parts","unobserved_rgb"],code);
-  seatNeed(a.format==="fgm-seat-appearance/1"&&a.algorithm==="affine_local_normal_rgb"&&a.version===1&&
+  seatNeed(a.format===(legacy?"fgm-seat-appearance/1":"fgm-analytic-appearance/1")&&a.algorithm==="affine_local_normal_rgb"&&a.version===1&&
     seatDigest(a.seed)&&a.model===model&&await sha256(b.appearance)===b.appearance_sha256,code);
-  seatNeed(Array.isArray(pkg.model.contributions)&&pkg.model.contributions.length===4,code);
+  seatNeed(Array.isArray(pkg.model.contributions)&&pkg.model.contributions.length>=1&&pkg.model.contributions.length<=16&&(!legacy||pkg.model.contributions.length===4),code);
   const ids=pkg.model.contributions.map(c=>c?.id);
   seatNeed(ids.every((id,i)=>typeof id==="string"&&/^[a-z][a-z0-9_]*$/.test(id)&&(i===0||ids[i-1]<id)),code);
   seatFields(a.parts,ids,code);
@@ -1358,7 +1374,7 @@ export async function openSeatResearchBundle(text){
   }
   // Snapshot closures must never reference returned mutable data.
   return {package:JSON.parse(b.package),appearance:JSON.parse(b.appearance),model,appearanceSha256:b.appearance_sha256,
-    resolveVolume:descriptor=>{seatNeed(descriptor?.format===d.format&&descriptor.sha256===d.sha256,"E_SEAT_SECTOR");return sample},
+    resolveVolume:descriptor=>{seatNeed(descriptor?.format==="axis_sector_v1"&&samples.has(descriptor.sha256),"E_SEAT_SECTOR");return samples.get(descriptor.sha256)},
     color:(owner,p,n)=>{
       seatNeed(Object.hasOwn(a.parts,owner)&&seatVector(p,seatFinite)&&seatVector(n,Number.isFinite)&&
         Math.abs(Math.hypot(...n)-1)<1e-6,code);
@@ -1382,7 +1398,7 @@ export async function compileSeatAnalyticPacket(text){
   const bounded=v=>Number.isFinite(v)&&Math.abs(v)<=64;
   const positive=v=>Number.isFinite(v)&&v>=.25&&v<=64;
   const vec=(v,f)=>seatVector(v,f);
-  const ids=[],data=[];
+  const ids=[],data=[],usedVolumes=new Set();
   for(const c of pkg.model.contributions){
     fields(c,["id","material","priority","field"]);
     need(identifier(c.id)&&identifier(c.material)&&Number.isSafeInteger(c.priority));
@@ -1403,8 +1419,9 @@ export async function compileSeatAnalyticPacket(text){
     let kind,center,half,clip=0,ratio=0,sn=0,cs=0;
     const root=nodes.get(p.root);need(root);
     if(root.op==="volume"){
-      const v=read(p.root,"volume",["source"]);need(v.source==="sector");
-      const d=pkg.model.volumes.sector,s=JSON.parse(env.resources[d.sha256]);
+      const v=read(p.root,"volume",["source"]);need(typeof v.source==="string"&&Object.hasOwn(pkg.model.volumes,v.source));
+      usedVolumes.add(v.source);
+      const d=pkg.model.volumes[v.source],s=JSON.parse(env.resources[d.sha256]);
       kind=3;center=s.center;half=s.half;ratio=s.ratio;
       need(ratio>=.01&&ratio<=.99&&s.angle>=1&&s.angle<=90);
       const a=s.angle*Math.PI/180;sn=s.angle===90?1:Math.sin(a);cs=s.angle===90?0:Math.cos(a);
@@ -1432,6 +1449,7 @@ export async function compileSeatAnalyticPacket(text){
     const coeff=a.coefficients??[appearance.unobserved_rgb,...Array.from({length:6},()=>[0,0,0])];
     for(const rgb of coeff)data.push(...rgb,0);
   }
+  need(usedVolumes.size===Object.keys(pkg.model.volumes).length);
   return {ids,model:opened.model,appearance:opened.appearanceSha256,data:new Float32Array(data)};
 }
 // CPU diagnostic over the same f32 data; Core remains the geometry oracle.
@@ -1753,4 +1771,45 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
   // Freeze the model snapshot for this GPU session.
   const snapshot={data:packet.data.slice()};
   return createGalleryGpu(canvas,analyticFrameShader,camera=>analyticGpuCamera(snapshot,camera),onLoss,snapshot.data,3);
+}
+
+// A6: admit exact bytes before publishing a model into the session registry.
+// This is a bounded analytic subset, not admission of arbitrary FGM programs.
+export const analyticBundleLimit=65536;
+export function analyticPacketFit(packet){
+  const data=packet.data,shapes=[];
+  for(let k=0;k<data.length;k+=analyticPartFloats){
+    shapes.push({kind:"box",center:Array.from(data.subarray(k,k+3)),half:Array.from(data.subarray(k+4,k+7))});
+  }
+  return {shapes};
+}
+export async function admitAnalyticBundle(text){
+  seatNeed(typeof text==="string"&&encoder.encode(text).byteLength<=analyticBundleLimit,"E_ANALYTIC_BUNDLE_SIZE");
+  const packet=await compileSeatAnalyticPacket(text);
+  // Admission includes camera feasibility at the default view, not all navigation.
+  analyticGpuCamera(packet,{yaw:Math.PI/4,pitch:Math.asin(1/Math.sqrt(3)),zoom:1,width:280,height:210});
+  return {text,digest:await sha256(text),packet,fit:analyticPacketFit(packet)};
+}
+export async function readAnalyticBundleBytes(bytes){
+  seatNeed(bytes instanceof Uint8Array&&bytes.byteLength<=analyticBundleLimit,"E_ANALYTIC_BUNDLE_SIZE");
+  let text;try{text=new TextDecoder("utf-8",{fatal:true,ignoreBOM:true}).decode(bytes)}catch{throw Error("E_ANALYTIC_BUNDLE_UTF8")}
+  return admitAnalyticBundle(text);
+}
+export function renderAnalyticPacket(packet,yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
+  seatNeed(Number.isInteger(w)&&Number.isInteger(h)&&w>=1&&h>=1&&w<=840&&h<=630&&zoom>=.3&&zoom<=100,"E_ANALYTIC_VIEW");
+  const camera=surfaceCamera(analyticPacketFit(packet),yaw,pitch,zoom,w,h,pan);
+  const data=new Uint8ClampedArray(w*h*4),counts={HIT:0,MISS:0,UNRESOLVED:0,inferred:0};
+  for(let y=0;y<h;y++)for(let x=0;x<w;x++){
+    const {o,d}=camera(x,y),hit=traceAnalyticPacket(packet,o,d);
+    counts[hit.status]++;if(hit.inferred)counts.inferred++;
+    data.set([...(hit.rgb??(hit.status==="MISS"?[18,27,40]:[212,156,79])),255],4*(y*w+x));
+  }
+  return {data,counts,width:w,height:h};
+}
+export function paintAnalyticPacket(ctx,packet,yaw,pitch,zoom,pan){
+  const f=renderAnalyticPacket(packet,yaw,pitch,zoom,280,210,pan);
+  const raster=document.createElement("canvas");raster.width=f.width;raster.height=f.height;
+  const rc=raster.getContext("2d"),im=rc.createImageData(f.width,f.height);im.data.set(f.data);rc.putImageData(im,0,0);
+  ctx.imageSmoothingEnabled=false;ctx.drawImage(raster,0,0,ctx.canvas.width,ctx.canvas.height);
+  return f.counts;
 }

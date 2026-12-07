@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -553,4 +553,49 @@ test("A5c packet camera preserves orthographic rays and navigation",async()=>{
   const p={yaw:.4,pitch:.6,zoom:1,width:280,height:210},before=analyticGpuCamera(packet,p),after=analyticGpuCamera(altered,p);
   assert.ok(Math.abs(after[0]-before[0]-5)<1e-5);assert.deepEqual(after.slice(4),before.slice(4));
   console.log("STUDIO_A5C_PACKET_CAMERA_PASS",JSON.stringify({checked,maxOrigin,maxDirection}));
+});
+
+test("A6 bounded analytic bundles: independent IDs, exact bytes and resource closure",async()=>{
+  const text=await buildSeatResearchBundle(),original=await admitAnalyticBundle(text);
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  function variant(change){
+    const b=JSON.parse(text),p=JSON.parse(b.package),a=JSON.parse(b.appearance);
+    b.format="fgm-analytic-bundle/1";a.format="fgm-analytic-appearance/1";
+    change(p,a,b);a.model=identifyPackage(p).model;b.package=serializePackage(p).toString("utf8");
+    b.appearance=canonical(a);b.appearance_sha256=hash(b.appearance);return canonical(b);
+  }
+  function box(p,a,b){
+    const c=p.model.contributions.find(c=>c.id==="stem");c.id="custom_box";
+    p.model.contributions=[c];p.model.volumes={};b.resources={};a.parts={custom_box:a.parts.stem};
+  }
+  const one=variant(box),first=await readAnalyticBundleBytes(new TextEncoder().encode(one));
+  assert.equal(first.text,one);assert.equal(first.digest,hash(one));assert.deepEqual(first.packet.ids,["custom_box"]);
+  assert.equal(first.packet.data.byteLength,192);assert.notEqual(first.packet.model,original.packet.model);
+  const two=variant((p,a,b)=>{
+    const source=p.model.contributions.find(c=>c.id==="upright"),copy=structuredClone(source);
+    copy.id="other_curve";copy.field.program.nodes[0].source="other";
+    const old=p.model.volumes.sector,d=JSON.parse(b.resources[old.sha256]);d.center[0]+=3;
+    const resource=canonical(d),digest=hash(resource);p.model.volumes.other={format:"axis_sector_v1",sha256:digest};
+    b.resources[digest]=resource;p.model.contributions.push(copy);a.parts.other_curve=structuredClone(a.parts.upright);
+  });
+  const second=await admitAnalyticBundle(two);assert.equal(second.packet.ids.length,5);assert.equal(second.packet.data.byteLength,960);
+  const recolored=await admitAnalyticBundle(variant((p,a,b)=>{box(p,a,b);a.unobserved_rgb=[230,20,50]}));
+  assert.equal(recolored.packet.model,first.packet.model);assert.notEqual(recolored.packet.appearance,first.packet.appearance);assert.notEqual(recolored.digest,first.digest);
+  const frame=renderAnalyticPacket(first.packet,.7,.5,1,32,24),changed=renderAnalyticPacket(recolored.packet,.7,.5,1,32,24);
+  assert.ok(frame.counts.HIT>0&&frame.counts.MISS>0);assert.notDeepEqual(frame.data,changed.data);
+  assert.deepEqual(frame.data,renderAnalyticPacket((await admitAnalyticBundle(first.text)).packet,.7,.5,1,32,24).data);
+  await assert.rejects(()=>admitAnalyticBundle(one+" "));
+  await assert.rejects(()=>readAnalyticBundleBytes(new Uint8Array([0xff])));
+  await assert.rejects(()=>readAnalyticBundleBytes(new Uint8Array(65537)));
+  await assert.rejects(()=>readAnalyticBundleBytes(new Uint8Array([239,187,191,...new TextEncoder().encode(one)])));
+  const extra=JSON.parse(one);extra.resources["0".repeat(64)]="{}";await assert.rejects(()=>admitAnalyticBundle(canonical(extra)));
+  const broken=JSON.parse(two);delete broken.resources[Object.keys(broken.resources)[0]];await assert.rejects(()=>admitAnalyticBundle(canonical(broken)));
+  const unsupported=variant((p,a,b)=>{box(p,a,b);p.model.contributions[0].field.program.nodes.push({id:"extra",op:"constant",type:"length",value:1})});
+  await assert.rejects(()=>admitAnalyticBundle(unsupported));
+  const unknown=JSON.parse(one);unknown.format="future";await assert.rejects(()=>admitAnalyticBundle(canonical(unknown)));
+  const unused=variant((p,a,b)=>{const c=p.model.contributions.find(c=>c.id==="stem");p.model.contributions=[c];a.parts={stem:a.parts.stem}});
+  await assert.rejects(()=>admitAnalyticBundle(unused));
+  console.log("STUDIO_A6_BUNDLE_PASS",JSON.stringify({originalBytes:original.text.length,oneBytes:one.length,oneParts:1,twoResourcesParts:5,exactBytes:true,independentColor:true,negative:9}));
 });
