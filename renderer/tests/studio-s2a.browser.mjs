@@ -925,10 +925,10 @@ try{
       });
       console.log("STUDIO_A5A_PARAMETERIZED_GPU_PASS",JSON.stringify(analytic));
 
-      const analyticRays=await gallery.evaluate(()=>{
+      const analyticRays=await gallery.evaluate(detailText=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -1045,11 +1045,31 @@ try{
         }finally{read.destroy();tex.destroy();uniform.destroy();model.destroy();}
       }
       if(directBad>0)throw Error("A5C_DIRECT_PARITY "+JSON.stringify({directPixels,directBad,directMax}));
-      return {...rayGrid,directPixels,directBad,directMax,adapter:adapter.info?.architecture};
+      // Independent numerical witness over the materialized 11-part model.
+      grid=hitCount=missCount=unresolved=synthetic=maxDepth=maxNormal=maxRGB=0;
+      const constructive=await compileSeatAnalyticPacket(detailText),detailRays=[];
+      const detailFit=analyticPacketFit(constructive);
+      for(const zoom of [1,4,100])for(const yaw of [.37,1.19,2.7,4.2]){
+        const cam=surfaceCamera(detailFit,yaw,.43,zoom,32,24);
+        for(let y=0;y<24;y++)for(let x=0;x<32;x++){const {o,d}=cam(x,y);detailRays.push([o,d]);}
+      }
+      await run(constructive,detailRays,false);
+      const generated=constructive.ids.map((id,i)=>({id,i})).filter(x=>x.id.startsWith("detail_"));
+      if(generated.length!==7)throw Error("A7A_GENERATED_COUNT");
+      const targets=generated.map(({i})=>[[constructive.data[i*48],constructive.data[i*48+1],20],[0,0,-1]]);
+      const targetHits=await run(constructive,targets,true);
+      for(let i=0;i<generated.length;i++){
+        const a=targetHits.subarray(i*12,i*12+12);
+        if(a[0]!==1||a[2]!==generated[i].i||a[3]!==1)throw Error("A7A_GENERATED_PROVENANCE "+generated[i].id);
+      }
+      if(unresolved>grid*.02||hitCount<100||missCount<100)throw Error("A7A_GPU_COVERAGE "+JSON.stringify({grid,hitCount,missCount,unresolved}));
+      const detailGrid={grid,synthetic,hitCount,missCount,unresolved,maxDepth,maxNormal,maxRGB,generated:generated.length};
+      return {...rayGrid,directPixels,directBad,directMax,detailGrid,adapter:adapter.info?.architecture};
     }finally{device.destroy()}
   })();
-});
+},detail.text);
       console.log("STUDIO_A5B2_GPU_RAY_PASS",JSON.stringify(analyticRays));
+      console.log("STUDIO_A7A_GPU_PARITY_PASS",JSON.stringify(analyticRays.detailGrid));
 
 
       // Exercise exactly the same published module with a public synthetic
