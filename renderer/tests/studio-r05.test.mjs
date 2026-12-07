@@ -1,7 +1,8 @@
+import { serializePackage, identifyPackage, deriveSeed, preparePackage } from "../../core/tests/fgm-serialization-witness.mjs";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -341,4 +342,67 @@ test("A4c autonomous color matches independent A4b source-grid render without ob
   }
   const fit=seatResearchFit();fit.shapes[3].half[0]=1;
   assert.equal(seatResearchFit().shapes[3].half[0],5.75);
+});
+
+
+test("A4d detached canonical FGM geometry and separate appearance",async()=>{
+  const text=await buildSeatResearchBundle(),b=JSON.parse(text),opened=await openSeatResearchBundle(text);
+  assert.equal(await buildSeatResearchBundle(),text);
+  assert.equal(serializePackage(opened.package).toString("utf8"),b.package);
+  assert.equal(identifyPackage(opened.package).model,opened.model);
+  assert.equal(deriveSeed(opened.package,"model"),opened.package.model.seed);
+  assert.equal(deriveSeed(opened.package,"surface"),opened.appearance.seed);
+  assert.throws(()=>preparePackage(opened.package),{message:"E_VOLUME"});
+  const sample=preparePackage(opened.package,opened.resolveVolume);
+  const oracle=p=>{
+    const ball=(c,h)=>p.reduce((r,x,i)=>r+(x-c[i])**2,0)<6.75**2&&Math.abs(p[2]-c[2])<h;
+    const x=(p[0]-11)/5.75,y=(p[1]-12)/5.75,r=x*x+y*y;
+    return ball([12.1875,11.6875,.875],1)||ball([12.125,11.875,6.75],2.625)||
+      (r>.65**2&&r<1&&Math.abs(p[2]-13.75)<8.5&&Math.atan2(Math.abs(y),-x)<52.5*Math.PI/180)||
+      (Math.abs(p[0]-12.3125)<1.25&&Math.abs(p[1]-12)<1.25&&Math.abs(p[2]-3.0625)<1.3125);
+  };
+  let checked=0;
+  for(let i=0;i<40;i++)for(let j=0;j<40;j++)for(let k=0;k<48;k++){
+    const p=[2+(i+.37)/2,2+(j+.41)/2,-1+(k+.43)/2];
+    assert.equal(sample(p).value<0,oracle(p));checked++;
+  }
+  assert.equal(checked,76800);
+  const rotate=(v,k,point)=>{let [x,y,z]=v;const [px,py]=point?[11.75,11.8125]:[0,0];for(let i=0;i<k;i++)[x,y]=[px-(y-py),py+(x-px)];return [x,y,z]};
+  let colored=0;
+  for(const k of [0,1,3,2])for(let y=0;y<40;y++)for(let x=0;x<32;x++){
+    const u=x+.5-16,v=y+.5-20,o=rotate([128,128-u,128-u/2-v],(4-k)%4,true),d=rotate([-1,-1,-1],(4-k)%4,false),h=seatResearchRay(o,d);
+    if(h.status!=="HIT")continue;
+    assert.deepEqual(opened.color(h.owner,o.map((v,i)=>v+h.t*d[i]),h.n),{rgb:h.rgb,inferred:h.inferred});
+    colored++;
+  }
+  assert.equal(colored,1630);
+  assert.deepEqual(opened.color("stem",[12.3125,12,3.0625],[1,0,0]),{rgb:[125,130,138],inferred:true});
+  // Alter appearance alone: different identity, same geometric field.
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const next=JSON.parse(text),a=JSON.parse(next.appearance);
+  a.parts.upper_plate.coefficients[0][0]+=1;
+  next.appearance=canonical(a);next.appearance_sha256=hash(next.appearance);
+  const changed=await openSeatResearchBundle(canonical(next));
+  assert.equal(changed.model,opened.model);assert.notEqual(changed.appearanceSha256,opened.appearanceSha256);
+  assert.equal(identifyPackage(changed.package).package,identifyPackage(opened.package).package);
+  assert.notDeepEqual(changed.color("upper_plate",[12.125,11.875,9.375],[0,0,1]),opened.color("upper_plate",[12.125,11.875,9.375],[0,0,1]));
+  const p=[5.9,12,18],before=sample(p),rgb=opened.color("upright",p,[-1,0,0]);
+  opened.package.model.volumes.sector.sha256="0".repeat(64);
+  opened.appearance.parts.upright.coefficients[0][0]=0;
+  assert.deepEqual(sample(p),before);assert.deepEqual(opened.color("upright",p,[-1,0,0]),rgb);
+  const digest=Object.keys(b.resources)[0],descriptor={format:"axis_sector_v1",sha256:digest};
+  for(const change of [
+    q=>{q.resources={}},q=>{q.resources[digest]+=" "},q=>{q.resources["0".repeat(64)]="{}"},
+    q=>{q.appearance_sha256="0".repeat(64)},q=>{const a=JSON.parse(q.appearance);a.model="0".repeat(64);q.appearance=canonical(a);q.appearance_sha256=hash(q.appearance)}
+  ]){const q=JSON.parse(text);change(q);await assert.rejects(()=>openSeatResearchBundle(canonical(q)))}
+  await assert.rejects(()=>openSeatResearchBundle(text.replace('{"appearance":','{"format":"duplicate","appearance":')));
+  await assert.rejects(()=>openSeatResearchBundle(text+" "));
+  for(const patch of [{half:[0,5,8]},{ratio:1},{angle:91},{extra:1}]){
+    const value=canonical({...JSON.parse(b.resources[digest]),...patch});
+    await assert.rejects(()=>prepareSeatSectorResource({format:"axis_sector_v1",sha256:hash(value)},value),{message:"E_SEAT_SECTOR"});
+  }
+  await assert.rejects(()=>prepareSeatSectorResource({...descriptor,format:"unknown"},b.resources[digest]),{message:"E_SEAT_SECTOR"});
+  console.log("STUDIO_A4D_PORTABLE_SEAT_PASS",JSON.stringify({bytes:Buffer.byteLength(text),model:opened.model,appearance:opened.appearanceSha256,checked,colored}));
 });

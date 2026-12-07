@@ -1215,8 +1215,8 @@ export function seatResearchRay(o,d){
   if(tie||best.tl||best.l<=0||!best.nl||!Number.isFinite(best.l))return {status:"UNRESOLVED"};
   const s=seatGeometry[best.j],p=seatAdd(o,d,best.l),n=best.nl;
   const q=seatSub(p,s.center).map((x,i)=>x/(s.kind==="sphere"?s.radius:s.half[i]));
-  const c=seatResearchProfile.appearance.coefficients[s.id],f=[1,...q,...n];
-  const rgb=c?[0,1,2].map(k=>Math.max(0,Math.min(255,f.reduce((v,x,i)=>v+x*c[i][k],0)))):[125,130,138];
+  const c=seatResearchProfile.appearance.coefficients[s.id];
+  const rgb=c?seatAffineColor(q,n,c):[125,130,138];
   return {status:"HIT",owner:s.id,t:best.l,n,rgb,inferred:c===null};
 }
 export function renderSeatResearch(yaw,pitch,zoom,w=280,h=210,pan=[0,0,0]){
@@ -1237,4 +1237,123 @@ export function paintSeatResearch(ctx,yaw,pitch,zoom,pan){
   const rc=raster.getContext("2d"),im=rc.createImageData(f.width,f.height);im.data.set(f.data);rc.putImageData(im,0,0);
   ctx.imageSmoothingEnabled=false;ctx.drawImage(raster,0,0,ctx.canvas.width,ctx.canvas.height);
   return f.counts;
+}
+
+function seatAffineColor(q,n,c){const f=[1,...q,...n];return [0,1,2].map(k=>Math.max(0,Math.min(255,f.reduce((v,x,i)=>v+x*c[i][k],0))))}
+
+/* A4d: candidate transport, not a normative package or general FGM loader.
+ * The FGM package is unchanged; appearance and volume bytes are separate.
+ * Canonical-byte admission here precedes the existing core package validator.
+ */
+const seatCanonical=x=>Array.isArray(x)?"["+x.map(seatCanonical).join(",")+"]":
+  x!==null&&typeof x==="object"?"{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+seatCanonical(x[k])).join(",")+"}":
+  JSON.stringify(x);
+const seatNeed=(v,code="E_SEAT_BUNDLE")=>{if(!v)throw Error(code)};
+const seatFields=(x,keys,code)=>seatNeed(x!==null&&typeof x==="object"&&!Array.isArray(x)&&
+  Object.keys(x).length===keys.length&&keys.every(k=>Object.hasOwn(x,k)),code);
+const seatDigest=x=>typeof x==="string"&&/^[a-f0-9]{64}$/.test(x);
+const seatVector=(x,predicate)=>Array.isArray(x)&&x.length===3&&x.every(predicate);
+const seatFinite=x=>Number.isFinite(x)&&Math.abs(x)<=512;
+function seatReadCanonical(text,code){
+  seatNeed(typeof text==="string"&&text.length<=65536,code);
+  let x;try{x=JSON.parse(text)}catch{throw Error(code)}
+  seatNeed(seatCanonical(x)===text,code);
+  return x;
+}
+export async function prepareSeatSectorResource(descriptor,text){
+  const code="E_SEAT_SECTOR";
+  seatFields(descriptor,["format","sha256"],code);
+  seatNeed(descriptor.format==="axis_sector_v1"&&seatDigest(descriptor.sha256),code);
+  const x=seatReadCanonical(text,code);
+  seatNeed(await sha256(text)===descriptor.sha256,code);
+  seatFields(x,["center","half","ratio","angle"],code);
+  seatNeed(seatVector(x.center,seatFinite)&&seatVector(x.half,v=>Number.isFinite(v)&&v>=1/1024&&v<=512)&&
+    Number.isFinite(x.ratio)&&x.ratio>0&&x.ratio<1&&Number.isFinite(x.angle)&&x.angle>0&&x.angle<=90,code);
+  const a=x.angle*Math.PI/180,s=Math.min(x.half[0],x.half[1]);
+  return p=>{
+    seatNeed(seatVector(p,Number.isFinite),code);
+    const X=(p[0]-x.center[0])/x.half[0],Y=(p[1]-x.center[1])/x.half[1],rho=Math.hypot(X,Y);
+    const value=Math.max(s*(rho-1),s*(x.ratio-rho),Math.abs(p[2]-x.center[2])-x.half[2],
+      s*(x.angle===90?X:Math.sin(a)*X+Math.cos(a)*Math.abs(Y)));
+    seatNeed(Number.isFinite(value),code);return value;
+  };
+}
+export async function buildSeatResearchBundle(){
+  const profile=seatResearchProfile,sector=profile.geometry.find(s=>s.kind==="sector");
+  const resource=seatCanonical({center:sector.center,half:sector.half,ratio:sector.ratio,angle:sector.angle});
+  const digest=await sha256(resource),descriptor={format:"axis_sector_v1",sha256:digest};
+  const constant=(id,type,value)=>({id,op:"constant",type,value});
+  const contributions=profile.geometry.map(s=>{
+    let nodes,root;
+    if(s.kind==="sector"){nodes=[{id:"sector",op:"volume",source:"sector"}];root="sector"}
+    else{
+      nodes=[constant("size",s.kind==="box"?"vec3":"length",s.kind==="box"?s.half:s.radius),
+        s.kind==="box"?{id:"shape",op:"box",halfSize:"size"}:{id:"shape",op:"sphere",radius:"size"}];root="shape";
+      if(s.kind==="sphere"){
+        nodes.push(constant("slab_size","vec3",[s.radius,s.radius,s.clip]),{id:"slab",op:"box",halfSize:"slab_size"},
+          {id:"clipped",op:"intersection",left:"shape",right:"slab"});root="clipped";
+      }
+      nodes.push(constant("offset","vec3",s.center),{id:"move",op:"translate",field:root,offset:"offset"});root="move";
+    }
+    return {id:s.id,material:"stone",priority:0,field:{op:"program",parameters:{},program:{version:"fgm-0",nodes,root}}};
+  }).sort((a,b)=>a.id<b.id?-1:1);
+  // Fixed reconstruction recipe; source observations remain external evidence.
+  const parameters={};
+  for(const s of profile.geometry){
+    parameters[s.id+"_center"]=s.center;parameters[s.id+"_size"]=s.kind==="sphere"?s.radius:s.half;
+    if(s.kind==="sphere")parameters[s.id+"_clip"]=s.clip;
+    if(s.kind==="sector"){parameters[s.id+"_ratio"]=s.ratio;parameters[s.id+"_angle"]=s.angle}
+  }
+  const generation={algorithm:"seat_research",version:"0.1.0",parameters,resources:{sector:digest}};
+  const seed=await sha256(seatCanonical(["fgm:seed:1",{generation,purpose:"model"}]));
+  const pkg={format:"fgm-package/1",interpreter:"fgm-0/1",model:{contributions,seed,volumes:{sector:descriptor}},generation};
+  const model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
+  const parts=Object.fromEntries(profile.geometry.map(s=>[s.id,{center:s.center,
+    scale:s.kind==="sphere"?[s.radius,s.radius,s.radius]:s.half,coefficients:profile.appearance.coefficients[s.id]}]));
+  const appearance=seatCanonical({format:"fgm-seat-appearance/1",algorithm:"affine_local_normal_rgb",version:1,
+    seed:await sha256(seatCanonical(["fgm:seed:1",{generation,purpose:"surface"}])),
+    model,parts,unobserved_rgb:[125,130,138]});
+  return seatCanonical({format:"fgm-seat-bundle/0",package:seatCanonical(pkg),resources:{[digest]:resource},
+    appearance,appearance_sha256:await sha256(appearance)});
+}
+export async function openSeatResearchBundle(text){
+  const code="E_SEAT_BUNDLE",b=seatReadCanonical(text,code);
+  seatFields(b,["format","package","resources","appearance","appearance_sha256"],code);
+  seatNeed(b.format==="fgm-seat-bundle/0"&&seatDigest(b.appearance_sha256),code);
+  const pkg=seatReadCanonical(b.package,code),a=seatReadCanonical(b.appearance,code);
+  seatFields(pkg,["format","interpreter","model","generation"],code);
+  seatFields(pkg.model,["contributions","seed","volumes"],code);
+  seatNeed(pkg.format==="fgm-package/1"&&pkg.interpreter==="fgm-0/1",code);
+  // Only the candidate's one volume format is admitted. Core validates all
+  // programs, bindings, contributions, generation and canonical package bytes.
+  seatFields(pkg.model.volumes,["sector"],code);
+  const d=pkg.model.volumes.sector;
+  seatFields(d,["format","sha256"],code);seatNeed(seatDigest(d.sha256),code);
+  seatFields(b.resources,[d.sha256],code);
+  const sample=await prepareSeatSectorResource(d,b.resources[d.sha256]);
+  const model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
+  seatFields(a,["format","algorithm","version","seed","model","parts","unobserved_rgb"],code);
+  seatNeed(a.format==="fgm-seat-appearance/1"&&a.algorithm==="affine_local_normal_rgb"&&a.version===1&&
+    seatDigest(a.seed)&&a.model===model&&await sha256(b.appearance)===b.appearance_sha256,code);
+  seatNeed(Array.isArray(pkg.model.contributions)&&pkg.model.contributions.length===4,code);
+  const ids=pkg.model.contributions.map(c=>c?.id);
+  seatNeed(ids.every((id,i)=>typeof id==="string"&&/^[a-z][a-z0-9_]*$/.test(id)&&(i===0||ids[i-1]<id)),code);
+  seatFields(a.parts,ids,code);
+  seatNeed(seatVector(a.unobserved_rgb,x=>Number.isFinite(x)&&x>=0&&x<=255),code);
+  for(const p of Object.values(a.parts)){
+    seatFields(p,["center","scale","coefficients"],code);
+    seatNeed(seatVector(p.center,seatFinite)&&seatVector(p.scale,x=>Number.isFinite(x)&&x>=1/1024&&x<=512),code);
+    seatNeed(p.coefficients===null||Array.isArray(p.coefficients)&&p.coefficients.length===7&&
+      p.coefficients.every(v=>seatVector(v,seatFinite)),code);
+  }
+  // Snapshot closures must never reference returned mutable data.
+  return {package:JSON.parse(b.package),appearance:JSON.parse(b.appearance),model,appearanceSha256:b.appearance_sha256,
+    resolveVolume:descriptor=>{seatNeed(descriptor?.format===d.format&&descriptor.sha256===d.sha256,"E_SEAT_SECTOR");return sample},
+    color:(owner,p,n)=>{
+      seatNeed(Object.hasOwn(a.parts,owner)&&seatVector(p,seatFinite)&&seatVector(n,Number.isFinite)&&
+        Math.abs(Math.hypot(...n)-1)<1e-6,code);
+      const part=a.parts[owner],q=p.map((v,i)=>(v-part.center[i])/part.scale[i]);
+      return part.coefficients===null?{rgb:a.unobserved_rgb.slice(),inferred:true}:
+        {rgb:seatAffineColor(q,n,part.coefficients),inferred:false};
+    }};
 }
