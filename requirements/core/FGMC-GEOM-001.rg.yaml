@@ -47,6 +47,21 @@ relations:
       kind: artifact
       path: core/tests/fgm-geometry.test.mjs
   - predicates:
+      - implemented_by
+    target:
+      kind: artifact
+      path: regenerator/src/analytic-relief.cpp
+  - predicates:
+      - implemented_by
+    target:
+      kind: artifact
+      path: regenerator/src/analytic-relief.hpp
+  - predicates:
+      - verified_by
+    target:
+      kind: artifact
+      path: tests/core-parity.test.mjs
+  - predicates:
       - documents
     target:
       kind: artifact

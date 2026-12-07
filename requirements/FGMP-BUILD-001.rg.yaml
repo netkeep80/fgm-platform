@@ -31,6 +31,10 @@ relations:
     target: { kind: artifact, path: regenerator/src/axis-sector.cpp }
   - predicates: [ implemented_by ]
     target: { kind: artifact, path: regenerator/src/axis-sector.hpp }
+  - predicates: [ implemented_by ]
+    target: { kind: artifact, path: regenerator/src/analytic-relief.cpp }
+  - predicates: [ implemented_by ]
+    target: { kind: artifact, path: regenerator/src/analytic-relief.hpp }
   - predicates: [ documents ]
     target: { kind: artifact, path: docs/platform.md }
   - predicates: [ documents ]

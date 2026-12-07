@@ -24,8 +24,8 @@ add_library(fgmr-whole-sample STATIC src/whole-sampling.cpp)
 target_include_directories(fgmr-whole-sample PUBLIC src)
 target_link_libraries(fgmr-whole-sample PUBLIC fgm::cpu PRIVATE nlohmann_json::nlohmann_json)
 add_library(fgmr-sha256 STATIC src/sha256.cpp)
-# Verified axis-sector resource consumer; Core remains independent of Regenerator.
-add_library(fgmr-axis-sector STATIC src/axis-sector.cpp)
+# Content-addressed analytic resource consumers; Core remains independent of Regenerator.
+add_library(fgmr-axis-sector STATIC src/axis-sector.cpp src/analytic-relief.cpp)
 target_include_directories(fgmr-axis-sector PUBLIC src)
 target_link_libraries(fgmr-axis-sector PUBLIC fgm::cpu PRIVATE fgmr-sha256 nlohmann_json::nlohmann_json)
 add_library(fgmr-whole-observation STATIC src/whole-observation.cpp)
