@@ -1377,11 +1377,44 @@ function localMotifColor(q,n,coeff,motifs){
 }
 // A8-B2: the B1 descriptor is the only geometry source. The rounding packet
 // is a derived numerical representation, not a second model or appearance.
+// A8-C1: same integer lattice hash as the native resolver, no random state.
+function reliefHash(x,y,z,seed){
+  let h=(seed^Math.imul(x,0x9e3779b9)^Math.imul(y,0x85ebca6b)^Math.imul(z,0xc2b2ae35))>>>0;
+  h=Math.imul(h^(h>>>16),0x7feb352d)>>>0;h=Math.imul(h^(h>>>15),0x846ca68b)>>>0;
+  return (h^(h>>>16))>>>0;
+}
+function reliefNoise(p,seed){
+  seatNeed(p.every(v=>Number.isFinite(v)&&Math.abs(v)<=163840),"E_ANALYTIC_RELIEF");
+  const cell=p.map(Math.floor),t=p.map((v,i)=>v-cell[i]),u=t.map(v=>v*v*(3-2*v)),du=t.map(v=>6*v*(1-v));
+  let value=0;const gradient=[0,0,0];
+  for(let k=0;k<8;k++){
+    const bits=[k&1,(k>>1)&1,(k>>2)&1],w=bits.map((v,i)=>v?u[i]:1-u[i]);
+    const a=2*(reliefHash(...cell.map((v,i)=>v+bits[i]),seed)>>>8)/16777215-1;
+    value+=a*w[0]*w[1]*w[2];
+    for(let i=0;i<3;i++)gradient[i]+=a*(bits[i]?du[i]:-du[i])*w[(i+1)%3]*w[(i+2)%3];
+  }
+  return {value,gradient};
+}
+function reliefDisplacement(q,h){
+  let value=0,a=h.amplitude,f=h.frequency/h.unit;const gradient=[0,0,0];
+  for(const seed of h.seeds){
+    if(a!==0){
+      const n=reliefNoise(q.map((v,i)=>(v-h.anchor[i])*f),seed);
+      value+=a*n.value;for(let i=0;i<3;i++)gradient[i]+=a*f*n.gradient[i];
+    }
+    a*=h.decay;f*=2;
+  }
+  return {value,gradient};
+}
+export async function deriveReliefSeeds(seed,id,octaves){
+  seatNeed(seatDigest(seed)&&identifier(id)&&Number.isInteger(octaves)&&octaves>=0&&octaves<=4,"E_ANALYTIC_RELIEF");
+  return Promise.all(Array.from({length:octaves},async(_,k)=>parseInt((await sha256(seatCanonical(["fgm:relief:1",seed,id,"geometry",k]))).slice(0,8),16)));
+}
 function reliefGeometry(x){
   const code="E_ANALYTIC_RELIEF",need=v=>seatNeed(v,code),fields=(v,k)=>seatFields(v,k,code);
   const number=(v,lo,hi)=>Number.isFinite(v)&&v>=lo&&v<=hi;
   const vec=(v,lo,hi)=>seatVector(v,n=>number(n,lo,hi));
-  fields(x,["primitive","rounding","mask","relief","feature_min"]);need(x.relief===null);
+  fields(x,["primitive","rounding","mask","relief","feature_min"]);
   const p=x.primitive;need(p&&typeof p==="object");
   let kind,half,clip=0,ratio=0,sn=0,cs=0,feature;
   if(p.kind==="box"){
@@ -1411,10 +1444,19 @@ function reliefGeometry(x){
       number(m.offset,-256,256)&&number(m.width,.25,64));
     mask=1;offset=m.offset;width=m.width;normal=m.normal;
   }
+  const h=x.relief;
+  if(h!==null){
+    fields(h,["anchor","unit","frequency","amplitude","decay","octaves","seeds"]);
+    need(vec(h.anchor,-64,64)&&number(h.unit,.25,64)&&number(h.frequency,1,8)&&number(h.amplitude,0,.125)&&
+      number(h.decay,0,.25)&&h.decay>0&&Number.isInteger(h.octaves)&&h.octaves>=0&&h.octaves<=4&&
+      Array.isArray(h.seeds)&&h.seeds.length===h.octaves&&h.seeds.every(v=>Number.isInteger(v)&&number(v,0,4294967295)));
+    let A=0,a=h.amplitude;for(const seed of h.seeds){A+=a;a*=h.decay;}
+    need(A<=.05*x.feature_min);
+  }
   return {geometry:[...p.center,kind,...half,clip,ratio,sn,cs,0],
-    rounding:[r,mask,offset,width,...normal,1]};
+    rounding:[r,mask,offset,width,...normal,1],relief:h};
 }
-function evaluateReliefGeometry(g,b,p,details=false){
+function evaluateReliefGeometry(g,b,p,details=false,relief=null){
   seatNeed(seatVector(p,x=>Number.isFinite(x)&&Math.abs(x)<=512),"E_ANALYTIC_RELIEF");
   const q=p.map((v,i)=>v-g[i]),h=[g[4],g[5],g[6]],kind=g[3];
   const fs=[],gs=[],add=(v,d)=>{fs.push(v);gs.push(d)};
@@ -1458,6 +1500,11 @@ function evaluateReliefGeometry(g,b,p,details=false){
     delta+=r/2*(1-squares);value=f0+m*delta;
     gradient=good&&(m===1||baseGradient)?gr.map((v,i)=>m*v+(m===1?0:(1-m)*baseGradient[i])+delta*dm[i]):null;
   }
+  if(relief!==null&&m>0){
+    const h=reliefDisplacement(q,relief);
+    value-=m*h.value;
+    if(gradient)gradient=gradient.map((v,i)=>v-m*h.gradient[i]-h.value*dm[i]);
+  }
   seatNeed(Number.isFinite(value),"E_ANALYTIC_RELIEF");
   const length=gradient?Math.hypot(...gradient):0;
   return {value,gradient,normal:length>1e-10&&Number.isFinite(length)?gradient.map(v=>v/length):null,
@@ -1469,9 +1516,9 @@ export async function prepareAnalyticReliefResource(descriptor,text){
   seatNeed(descriptor.format==="analytic_relief_v1"&&seatDigest(descriptor.sha256)&&typeof text==="string"&&encoder.encode(text).byteLength<=4096,code);
   const x=seatReadCanonical(text,code);
   seatNeed(await sha256(text)===descriptor.sha256,code);
-  const {geometry,rounding}=reliefGeometry(x);
+  const {geometry,rounding,relief}=reliefGeometry(x);
   // Snapshot closures use only private arrays, not returned mutable descriptors.
-  return p=>evaluateReliefGeometry(geometry,rounding,p);
+  return p=>evaluateReliefGeometry(geometry,rounding,p,false,relief);
 }
 
 export async function openSeatResearchBundle(text){
@@ -1514,6 +1561,17 @@ export async function openSeatResearchBundle(text){
   seatNeed(Array.isArray(pkg.model.contributions)&&pkg.model.contributions.length>=1&&pkg.model.contributions.length<=16&&(!legacy||pkg.model.contributions.length===4),code);
   const ids=pkg.model.contributions.map(c=>c?.id);
   seatNeed(ids.every((id,i)=>typeof id==="string"&&/^[a-z][a-z0-9_]*$/.test(id)&&(i===0||ids[i-1]<id)),code);
+  // Non-null relief belongs to one stable contribution. Verify its derived
+  // seeds before admitting the model, not just the resource bytes.
+  for(const name of volumeNames){
+    const d=pkg.model.volumes[name];if(d.format!=="analytic_relief_v1")continue;
+    const h=JSON.parse(b.resources[d.sha256]).relief;if(h===null)continue;
+    const owners=pkg.model.contributions.filter(c=>c?.field?.program?.nodes?.some?.(n=>n?.op==="volume"&&n.source===name));
+    seatNeed(owners.length===1,code);
+    const owner=owners[0],p=owner.field.program;
+    seatNeed(p.nodes.length===1&&p.root===p.nodes[0].id&&p.nodes[0].op==="volume",code);
+    seatNeed(seatCanonical(h.seeds)===seatCanonical(await deriveReliefSeeds(pkg.model.seed,owner.id,h.octaves)),code);
+  }
   seatFields(a.parts,ids,code);
   seatNeed(seatVector(a.unobserved_rgb,x=>Number.isFinite(x)&&x>=0&&x<=255),code);
   for(const p of Object.values(a.parts)){
@@ -1589,7 +1647,7 @@ async function compileAnalyticFields(text,roundedMode){
       usedVolumes.add(v.source);
       const d=pkg.model.volumes[v.source],s=JSON.parse(env.resources[d.sha256]);
       if(d.format==="analytic_relief_v1"){
-        need(roundedMode);
+        need(roundedMode&&s.relief===null); // C1 field is not yet a ray packet.
         const packed=reliefGeometry(s),g=packed.geometry;
         center=g.slice(0,3);kind=g[3];half=g.slice(4,7);[clip,ratio,sn,cs]=g.slice(7,11);
         round=packed.rounding;hasRounded=true;
