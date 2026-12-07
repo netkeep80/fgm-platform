@@ -838,6 +838,41 @@ try{
       }finally{await fresh.close()}
       console.log("STUDIO_A6_IMPORT_EXPORT_PASS",JSON.stringify({bytes:imported.length,distinctColors:true,duplicate:true,atomicReject:true,exactExport:true,freshPage:true,sharedViewer:true}));
 
+      // A7a: materialized constructive data is imported through the same viewer.
+      const detail=await gallery.evaluate(async()=>{
+        const {buildSeatResearchBundle,admitAnalyticBundle,expandAnalyticDetail}=await import("/r05-view.mjs");
+        const base=await buildSeatResearchBundle(),p=await admitAnalyticBundle(base);
+        const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+          "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+        const recipe=canonical({format:"fgm-analytic-detail/1",parent:p.digest,template:"stem",namespace:"detail",
+          origin:[-10,0,0],scale:1,depth:2,children:[{offset:[-4,0,4],ratio:.5},{offset:[4,0,4],ratio:.5}],
+          region:{lo:[-18,-3,-3],hi:[-2,3,8]}});
+        const a=await expandAnalyticDetail(base,recipe),b=await expandAnalyticDetail(base,recipe);
+        if(a.text!==b.text||a.digest!==b.digest)throw Error("A7A_NONDETERMINISTIC");
+        return a;
+      });
+      const detailBytes=Buffer.from(detail.text),detailId="import_"+detail.digest;
+      assert.equal(detail.instances.length,7);
+      await changeGpu(()=>upload(detailBytes,"constructive-experiment.json"));
+      assert.equal(await gpuCanvas.getAttribute("data-revision"),detailId);
+      assert.equal(await importStatus.getAttribute("data-state"),"READY");
+      const detailGpu=await gpuCanvas.screenshot();assert.notDeepEqual(detailGpu,seatGpuStart);
+      await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),detailBytes);await summary.click();
+      await changeGpu(()=>gallery.locator("#gallery-10x").click());
+      assert.equal(await gpuCanvas.getAttribute("data-zoom"),"10");
+      await changeGpu(()=>gallery.locator("#gallery-reset").click());
+      assert.deepEqual(await gpuCanvas.screenshot(),detailGpu);
+      await change(()=>chooseBackend("cpu"));
+      assert.equal(await canvas.getAttribute("data-revision"),detailId);
+      const detailCpu=await digestFrame();
+      await change(()=>gallery.locator("#gallery-10x").click());
+      await change(()=>gallery.locator("#gallery-reset").click());
+      assert.equal(await digestFrame(),detailCpu);
+      await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+      assert.equal(await digestFrame(),startFrame);await chooseBackend("auto");
+      console.log("STUDIO_A7A_CONSTRUCTIVE_VIEW_PASS",JSON.stringify({generated:7,parts:11,bytes:detailBytes.length,exactExport:true,deterministic:true,cpuGpu:true,zoomReturn:true}));
+
+
       // A5a: one model-parameter shader, diagnostic readback only.
       const analytic=await gallery.evaluate(async()=>{
         const {buildSeatResearchBundle,compileSeatAnalyticPacket,sampleAnalyticPacket,analyticPacketShader}=await import("/r05-view.mjs");
