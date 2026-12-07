@@ -2584,7 +2584,20 @@ export const roundedAnalyticFrameShader=roundedAnalyticRayShader+
 export const roundedMotifFrameShader=withMotifShader(roundedAnalyticFrameShader);
 // C2b.2a: frame/present uses exactly the same relief ray kernel as the diagnostic.
 // No gallery admission or model change in this slice.
-const reliefFrameEntry=roundedAnalyticFrameShader.slice(roundedAnalyticFrameShader.indexOf("struct FrameCamera"));
+// Presentation-only neutral lighting; the raw ray RGB and provenance remain unchanged.
+export function reliefPreviewRGB(rgb,n,inferred){
+  if(!inferred)return rgb;
+  const shade=.5+.5*Math.max(0,Math.min(1,(n[0]+n[1]+2*n[2])/Math.sqrt(6)));
+  return Array.from(rgb,x=>x*shade);
+}
+const reliefFrameEntry=roundedAnalyticFrameShader.slice(roundedAnalyticFrameShader.indexOf("struct FrameCamera"))
+  .replace("if(v.summary.x==1.0){color=v.color.xyz;}",`if(v.summary.x==1.0){
+    color=v.color.xyz;
+    if(v.normal.w==1.0){
+      let shade=0.5+0.5*clamp(dot(v.normal.xyz,vec3f(1,1,2))/sqrt(6.0),0.0,1.0);
+      color*=shade;
+    }
+  }`);
 export const reliefAnalyticFrameShader=reliefAnalyticRayShader+reliefFrameEntry;
 export const reliefMotifFrameShader=reliefMotifRayShader+reliefFrameEntry;
 function activeRounding(packet){
@@ -2670,7 +2683,8 @@ export function renderAnalyticPacket(packet,yaw,pitch,zoom,w=280,h=210,pan=[0,0,
   for(let y=0;y<h;y++)for(let x=0;x<w;x++){
     const {o,d}=camera(x,y),hit=relief?traceReliefAnalyticPacket(packet,o,d):rounded?traceRoundedAnalyticPacket(packet,o,d):traceAnalyticPacket(base,o,d);
     counts[hit.status]++;if(hit.inferred)counts.inferred++;
-    data.set([...(hit.rgb??(hit.status==="MISS"?[18,27,40]:[212,156,79])),255],4*(y*w+x));
+    const rgb=hit.status==="HIT"&&relief?reliefPreviewRGB(hit.rgb,hit.n,hit.inferred):hit.rgb;
+    data.set([...(rgb??(hit.status==="MISS"?[18,27,40]:[212,156,79])),255],4*(y*w+x));
   }
   return {data,counts,width:w,height:h};
 }

@@ -1085,7 +1085,7 @@ try{
       const analyticRays=await gallery.evaluate(({detailText,motifText})=>{
   return (async()=>{
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader,reliefPreviewRGB}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -1365,7 +1365,7 @@ try{
       // Compare the actual frame entry against its diagnostic ray kernel.
       async function compareRoundedFrames(frameCases){
       let roundedPixels=0,roundedPixelMax=0;
-      const statuses=[0,0,0];
+      const statuses=[0,0,0],closeups=[];
       for(const [p,code,pipe] of frameCases){
         const m=device.createShaderModule({code});
         const errors=(await m.getCompilationInfo()).messages.filter(x=>x.type==="error");
@@ -1398,22 +1398,25 @@ try{
             const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(fp);pass.setBindGroup(0,input);pass.setBindGroup(1,camera);
             pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
             enc.copyTextureToBuffer({texture:tex},{buffer:read,bytesPerRow:rowBytes},{width:w,height:h});device.queue.submit([enc.finish()]);
-            await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange());
+            await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange()),closeup=new Set();let closeupHits=0;
             for(let y=0;y<h;y++)for(let x=0;x<w;x++){
               const i=y*w+x,a=expected.subarray(i*16,i*16+16);
               statuses[a[0]]++;
-              const rgba=a[0]===0?[18,27,40,255]:a[0]===2?[212,156,79,255]:[...Array.from(a.subarray(8,11),Math.round),255];
+              const rgb=p.reliefData?reliefPreviewRGB(a.subarray(8,11),a.subarray(4,7),a[7]===1):a.subarray(8,11);
+              const rgba=a[0]===0?[18,27,40,255]:a[0]===2?[212,156,79,255]:[...Array.from(rgb,Math.round),255];
+              if(zoom===100&&a[0]===1&&a[7]===1){closeupHits++;closeup.add(Array.from(raw.subarray(y*rowBytes+x*4,y*rowBytes+x*4+3)).join(","));}
               for(let c=0;c<4;c++){
                 const e=Math.abs(raw[y*rowBytes+x*4+c]-rgba[c]);roundedPixelMax=Math.max(roundedPixelMax,e);
                 if(e>1)throw Error("A8B3B2_FRAME_PIXEL "+JSON.stringify({x,y,c,e,zoom}));
               }
               roundedPixels++;
             }
+            if(zoom===100)closeups.push({hits:closeupHits,colors:closeup.size});
             read.unmap();
           }finally{tex?.destroy();for(const buffer of buffers)buffer.destroy();}
         }
       }
-      return {pixels:roundedPixels,maxChannel:roundedPixelMax,statuses};
+      return {pixels:roundedPixels,maxChannel:roundedPixelMax,statuses,closeups};
       }
       const roundedFrame=await compareRoundedFrames([[cases[0],roundedAnalyticFrameShader,roundPipe],[mr,roundedMotifFrameShader,motifRoundPipe]]);
       roundedGrid.framePixels=roundedFrame.pixels;roundedGrid.frameMaxChannel=roundedFrame.maxChannel;
@@ -1515,7 +1518,18 @@ try{
         const unresolvedFrame=await compareRoundedFrames([[invalid,reliefAnalyticFrameShader,reliefPipe]]);
         if(unresolvedFrame.pixels!==1536||unresolvedFrame.statuses[2]!==1536)
           throw Error("A8C2B2A_UNRESOLVED_FRAME "+JSON.stringify(unresolvedFrame));
-        reliefGrid.frame={...reliefFrame,unresolvedControl:unresolvedFrame};
+        // Neutral RGB is constant in the diagnostic model. At a close-up of
+        // a single regular face only the geometric normal may vary the preview.
+        const neutral=part(1,[0,0,0],[1,1,1]);neutral[11]=0;
+        const neutralBox=rounded(packet(neutral),roundData());
+        const neutralFrame=await compareRoundedFrames([
+          [withNoise(neutralBox),reliefAnalyticFrameShader,reliefPipe],
+          [withNoise(neutralBox,undefined,0),reliefAnalyticFrameShader,reliefPipe]
+        ]);
+        if(neutralFrame.closeups[0].hits<700||neutralFrame.closeups[0].colors<2||
+          neutralFrame.closeups[1].hits!==768||neutralFrame.closeups[1].colors!==1)
+          throw Error("A8_NEUTRAL_LIGHT "+JSON.stringify(neutralFrame));
+        reliefGrid.frame={...reliefFrame,unresolvedControl:unresolvedFrame,neutralFrame};
         return {...rayGrid,directPixels,directBad,directMax,detailGrid,motifGrid,roundedGrid,reliefGrid,adapter:adapter.info?.architecture};
       }
     }finally{device.destroy()}
