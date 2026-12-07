@@ -2550,8 +2550,8 @@ struct RrValue {`);
   replace("  let guard=2e-7*(1.0+max(abs(q0.x),max(abs(q0.y),abs(q0.z)))+span.hi);",`  let nb=rnBounds(hp,dir);
   let anchor=bitcast<vec4f>(hp.a).xyz;
   let coordinateGuard=4e-7*(1.0+length(q0)+span.hi+length(anchor));
-  let guard=max(2e-7*(1.0+max(abs(q0.x),max(abs(q0.y),abs(q0.z)))+span.hi),
-    coordinateGuard*nb.w+2e-7*nb.x);`);
+  // Add independent numerical contributions rather than taking their maximum.
+  let guard=2e-7*(1.0+max(abs(q0.x),max(abs(q0.y),abs(q0.z)))+span.hi)+coordinateGuard*nb.w+2e-7*nb.x;`);
   replace("  let L=L0+r.params.x*0.75*abs(maskSlope);","  let L=L0+nb.y+(r.params.x*0.5+nb.x)*1.5*abs(maskSlope);");
   for(const arg of ["mid","lo","hi","t","l","z","((lo+hi)*0.5)"]){
     replace("rrEval(a,r,q0+"+arg+"*dir)","rrEval(a,r,q0+"+arg+"*dir,hp)");
@@ -2565,7 +2565,7 @@ struct RrValue {`);
     let h=vec3f(a.v[1].xy+xy,select(a.v[1].z,a.v[1].w,kind==2u)+amplitude)+vec3f(0.0003);`);
   replace("o,dir,span,&work,limit)","o,dir,span,&work,limit,reliefParts[span.partIndex])");
   replace("  let a=parts[j];let v=rrEval(a,roundingParts[j],q.p.xyz-a.v[0].xyz);",`  if(j>=arrayLength(&reliefParts)){return;}
-  let hp=reliefParts[j];if(!rnValid(hp)){results[2u*id.x]=vec4f(1e30);return;}
+  let hp=reliefParts[j];if(!rnValid(hp)||!all(abs(q.p.xyz)<=vec3f(512))){results[2u*id.x]=vec4f(1e30);return;}
   let a=parts[j];let v=rrEval(a,roundingParts[j],q.p.xyz-a.v[0].xyz,hp);`);
   return code;
 }
