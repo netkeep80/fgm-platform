@@ -1357,3 +1357,115 @@ export async function openSeatResearchBundle(text){
         {rgb:seatAffineColor(q,n,part.coefficients),inferred:false};
     }};
 }
+
+
+/* A5a: bounded analytic subset lowering. Model nodes and admitted resource
+ * bytes are authoritative; generation metadata is not geometry.
+ * 12 vec4f per part: geometry 3, appearance frame 2, affine RGB 7.
+ * This is a diagnostic device packet, not a normative FGM ABI.
+ */
+export const analyticPartFloats=48;
+export async function compileSeatAnalyticPacket(text){
+  const code="E_ANALYTIC_SUBSET",opened=await openSeatResearchBundle(text);
+  const pkg=opened.package,appearance=opened.appearance,env=JSON.parse(text);
+  const need=v=>seatNeed(v,code),fields=(v,k)=>seatFields(v,k,code);
+  const bounded=v=>Number.isFinite(v)&&Math.abs(v)<=64;
+  const positive=v=>Number.isFinite(v)&&v>=.25&&v<=64;
+  const vec=(v,f)=>seatVector(v,f);
+  const ids=[],data=[];
+  for(const c of pkg.model.contributions){
+    fields(c,["id","material","priority","field"]);
+    need(identifier(c.id)&&identifier(c.material)&&Number.isSafeInteger(c.priority));
+    fields(c.field,["op","parameters","program"]);need(c.field.op==="program");
+    fields(c.field.parameters,[]);
+    const p=c.field.program;
+    fields(p,["version","nodes","root"]);
+    need(p.version==="fgm-0"&&Array.isArray(p.nodes)&&p.nodes.length>=1&&p.nodes.length<=8);
+    const nodes=new Map(),index=new Map(),used=new Set();
+    for(const n of p.nodes){need(n&&identifier(n.id)&&!nodes.has(n.id));index.set(n.id,nodes.size);nodes.set(n.id,n)}
+    const read=(id,op,keys,parent)=>{
+      const n=nodes.get(id);need(n&&n.op===op&&(!parent||index.get(id)<index.get(parent.id)));
+      fields(n,["id","op",...keys]);used.add(id);return n;
+    };
+    const constant=(id,type,valid,parent)=>{
+      const n=read(id,"constant",["type","value"],parent);need(n.type===type&&valid(n.value));return n.value;
+    };
+    let kind,center,half,clip=0,ratio=0,sn=0,cs=0;
+    const root=nodes.get(p.root);need(root);
+    if(root.op==="volume"){
+      const v=read(p.root,"volume",["source"]);need(v.source==="sector");
+      const d=pkg.model.volumes.sector,s=JSON.parse(env.resources[d.sha256]);
+      kind=3;center=s.center;half=s.half;ratio=s.ratio;
+      need(ratio>=.01&&ratio<=.99&&s.angle>=1&&s.angle<=90);
+      const a=s.angle*Math.PI/180;sn=s.angle===90?1:Math.sin(a);cs=s.angle===90?0:Math.cos(a);
+    }else{
+      const move=read(p.root,"translate",["field","offset"]);
+      center=constant(move.offset,"vec3",v=>vec(v,bounded),move);
+      const shape=nodes.get(move.field);need(shape);
+      if(shape.op==="box"){
+        const b=read(move.field,"box",["halfSize"],move);
+        kind=1;half=constant(b.halfSize,"vec3",v=>vec(v,positive),b);
+      }else{
+        const cut=read(move.field,"intersection",["left","right"],move);
+        const sphere=read(cut.left,"sphere",["radius"],cut),slab=read(cut.right,"box",["halfSize"],cut);
+        const radius=constant(sphere.radius,"length",positive,sphere);
+        const h=constant(slab.halfSize,"vec3",v=>vec(v,positive),slab);
+        need(h[0]===radius&&h[1]===radius&&h[2]<radius);
+        kind=2;half=[radius,radius,radius];clip=h[2];
+      }
+    }
+    need(used.size===nodes.size&&vec(center,bounded)&&vec(half,positive));
+    const a=appearance.parts[c.id];
+    need(vec(a.center,bounded)&&vec(a.scale,positive));
+    ids.push(c.id);data.push(...center,kind,...half,clip,ratio,sn,cs,a.coefficients===null?0:1,
+      ...a.center,0,...a.scale,0);
+    const coeff=a.coefficients??[appearance.unobserved_rgb,...Array.from({length:6},()=>[0,0,0])];
+    for(const rgb of coeff)data.push(...rgb,0);
+  }
+  return {ids,model:opened.model,appearance:opened.appearanceSha256,data:new Float32Array(data)};
+}
+// CPU diagnostic over the same f32 data; Core remains the geometry oracle.
+export function sampleAnalyticPacket(data,part,p,n){
+  const k=part*analyticPartFloats,kind=data[k+3],q=p.map((v,i)=>v-data[k+i]),h=[data[k+4],data[k+5],data[k+6]];
+  let value;
+  if(kind===1)value=Math.max(...q.map((v,i)=>Math.abs(v)-h[i]));
+  else if(kind===2)value=Math.max(Math.hypot(...q)-h[0],Math.abs(q[0])-h[0],Math.abs(q[1])-h[1],Math.abs(q[2])-data[k+7]);
+  else if(kind===3){
+    const x=q[0]/h[0],y=q[1]/h[1],rho=Math.hypot(x,y),s=Math.min(h[0],h[1]);
+    value=Math.max(s*(rho-1),s*(data[k+8]-rho),Math.abs(q[2])-h[2],s*(data[k+9]*x+data[k+10]*Math.abs(y)));
+  }else throw Error("E_ANALYTIC_SUBSET");
+  const f=[1,...p.map((v,i)=>(v-data[k+12+i])/data[k+16+i]),...n];
+  const rgb=[0,1,2].map(c=>Math.max(0,Math.min(255,f.reduce((v,x,i)=>v+x*data[k+20+i*4+c],0))));
+  return [value,...rgb];
+}
+export const analyticPacketShader=`
+struct Part { v: array<vec4f,12> }
+struct Query { p: vec4f, n: vec4f }
+@group(0) @binding(0) var<storage,read> parts: array<Part>;
+@group(0) @binding(1) var<storage,read> queries: array<Query>;
+@group(0) @binding(2) var<storage,read_write> results: array<vec4f>;
+fn field(a:Part,p:vec3f)->f32{
+  let q=p-a.v[0].xyz;let h=a.v[1].xyz;
+  switch u32(a.v[0].w){
+    case 1u:{let v=abs(q)-h;return max(v.x,max(v.y,v.z));}
+    case 2u:{let v=abs(q)-vec3f(h.xy,a.v[1].w);return max(length(q)-h.x,max(v.x,max(v.y,v.z)));}
+    case 3u:{
+      let xy=q.xy/h.xy;let rho=length(xy);let s=min(h.x,h.y);
+      return max(max(s*(rho-1.0),s*(a.v[2].x-rho)),max(abs(q.z)-h.z,s*(a.v[2].y*xy.x+a.v[2].z*abs(xy.y))));
+    }
+    default:{return 1e30;}
+  }
+}
+fn rgb(a:Part,p:vec3f,n:vec3f)->vec3f{
+  let q=(p-a.v[3].xyz)/a.v[4].xyz;
+  return clamp(a.v[5].xyz+q.x*a.v[6].xyz+q.y*a.v[7].xyz+q.z*a.v[8].xyz+
+    n.x*a.v[9].xyz+n.y*a.v[10].xyz+n.z*a.v[11].xyz,vec3f(0.0),vec3f(255.0));
+}
+@compute @workgroup_size(64)
+fn samplePacket(@builtin(global_invocation_id) id:vec3u){
+  if(id.x>=arrayLength(&queries)){return;}
+  let q=queries[id.x];let i=u32(q.p.w);
+  if(i>=arrayLength(&parts)){results[id.x]=vec4f(1e30,0,0,0);return;}
+  let a=parts[i];results[id.x]=vec4f(field(a,q.p.xyz),rgb(a,q.p.xyz,q.n.xyz));
+}
+`;
