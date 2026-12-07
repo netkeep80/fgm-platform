@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1265,4 +1265,40 @@ test("A8 neutral material reveals geometric relief in the frame but not in model
   const colors=f=>new Set(Array.from({length:768},(_,i)=>f.data.subarray(4*i,4*i+3).join(",")));
   assert.ok(frames[0].counts.HIT>=700);assert.ok(colors(frames[0]).size>=2);
   assert.equal(frames[1].counts.HIT,768);assert.equal(colors(frames[1]).size,1);
+});
+
+test("A8-D adaptive prefix excludes empty intervals without changing full field hits",()=>{
+  const geometry={ids:["neutral"],data:new Float32Array(48)};
+  geometry.data.set([0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,140,140,140,0]);
+  const words=new Uint32Array(12),f=new Float32Array(words.buffer);
+  f.set([.125,-.375,.5,1,3,.04,.25]);words[7]=4;words.set([320735348,2632329458,764881088,3320803997],8);
+  let rays=0;const full={},adaptive={};
+  for(const mask of [[0,0,1,0,0,0],[1,-.4,1,1,0,0]]){
+    const packet={rounded:{geometry,rounding:new Float32Array([.125,...mask,1])},reliefData:words};
+    for(const d of [[0,0,-1],[-1,0,0],[-1,-.7,-.3]]){
+      for(let i=0;i<13;i++)for(let j=0;j<13;j++){
+        const o=d.map(v=>-v*3);o[1]+=(i-6+.17)*.21;o[2]+=(j-6+.31)*.21;
+        if(d[0]===0){o[0]=o[1];o[1]=(j-6+.31)*.21;o[2]=3;}
+        const a=traceReliefAnalyticPacket(packet,o,d,{adaptive:false,metrics:full});
+        const b=traceReliefAnalyticPacket(packet,o,d,{metrics:adaptive});
+        assert.deepEqual(b,a);rays++;
+      }
+    }
+  }
+  assert.ok(adaptive.prefixCulls>0);assert.ok(adaptive.octaves<full.octaves);
+  console.log("STUDIO_A8D_PREFIX_PASS",JSON.stringify({rays,full,adaptive}));
+});
+
+test("A8-D: the actual relief seat default view resolves near-tangent rays",async()=>{
+  const {packet}=await admitAnalyticBundle(await buildReliefSeatBundle());
+  const frame=renderAnalyticPacket(packet,Math.PI/4,Math.asin(1/Math.sqrt(3)),1,140,105);
+  assert.equal(frame.counts.HIT,1577);assert.equal(frame.counts.MISS,13123);assert.equal(frame.counts.UNRESOLVED,0);
+});
+
+test("A8-D relief viewport raster is bounded and retains 4:3 geometry",()=>{
+  assert.deepEqual(analyticRasterSize(720,1),{width:720,height:540});
+  assert.deepEqual(analyticRasterSize(720,2),{width:840,height:630});
+  assert.deepEqual(analyticRasterSize(720,2,true),{width:420,height:315});
+  assert.deepEqual(analyticRasterSize(123,1),{width:280,height:210});
+  assert.throws(()=>analyticRasterSize(NaN),/E_ANALYTIC_RASTER/);
 });

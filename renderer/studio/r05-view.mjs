@@ -991,11 +991,21 @@ export async function createMarsMicroGpu(canvas,fit,onLoss){
   return createGalleryGpu(canvas,marsMicroGpuShader,marsGpuCamera,onLoss);
 }
 // Common Canvas session; the model-specific inputs are shader and camera.
-async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null){
-  const {width,height}=canvas;
-  cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
+export function analyticRasterSize(cssWidth,dpr=1,software=false){
+  seatNeed(Number.isFinite(cssWidth)&&cssWidth>0&&Number.isFinite(dpr)&&dpr>0,"E_ANALYTIC_RASTER");
+  const width=Math.max(280,Math.min(software?420:840,4*Math.ceil(cssWidth*Math.min(dpr,2)/4)));
+  return {width,height:width*3/4};
+}
+async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null,viewport=null){
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
+  if(viewport&&reliefData){
+    const info=adapter.info,software=info?.isFallbackAdapter===true||/swiftshader|llvmpipe|software/i.test([info?.architecture,info?.device,info?.description].join(" "));
+    const size=analyticRasterSize(viewport.cssWidth,viewport.dpr,software);
+    canvas.width=size.width;canvas.height=size.height;
+  }else if(viewport){canvas.width=280;canvas.height=210;}
+  const {width,height}=canvas;
+  cameraParameters({yaw:0,pitch:0,zoom:1,width,height});
   const device=await adapter.requestDevice();
   let context,texture,uniform,modelBuffer,roundingBuffer,reliefBuffer,closed=false,lost=false,configured=false,busy=false,stage="context",lossDetail="",uncaptured="",ready=false;
   device.addEventListener("uncapturederror",event=>{uncaptured=event.error?.message??"unknown GPU error"});
@@ -1074,7 +1084,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
             stage="queue-completion";await device.queue.onSubmittedWorkDone();
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
-          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start};
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height};
         }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
         finally{busy=false;if(!lost)stage="idle"}
       }};
@@ -1400,10 +1410,20 @@ function reliefNoise(p,seed){
   }
   return {value,gradient};
 }
-function reliefDisplacement(q,h){
+function reliefDisplacement(q,h,cull=null,metrics=null){
   let value=0,a=h.amplitude,f=h.frequency/h.unit;const gradient=[0,0,0];
   for(const seed of h.seeds){
+    // For empty-interval exclusion only: a conservative upper bound on the
+    // uncomputed positive tail. Never return this partial gradient for a HIT.
+    if(cull){
+      const upper=value+a/(1-h.decay)*(1+1e-12)+1e-12;
+      if(cull.base-cull.mask*upper>cull.cutoff){
+        if(metrics)metrics.prefixCulls=(metrics.prefixCulls??0)+1;
+        return {value:upper,gradient};
+      }
+    }
     if(a!==0){
+      if(metrics)metrics.octaves=(metrics.octaves??0)+1;
       const n=reliefNoise(q.map((v,i)=>(v-h.anchor[i])*f),seed);
       value+=a*n.value;for(let i=0;i<3;i++)gradient[i]+=a*f*n.gradient[i];
     }
@@ -1461,7 +1481,7 @@ function reliefGeometry(x){
   return {geometry:[...p.center,kind,...half,clip,ratio,sn,cs,0],
     rounding:[r,mask,offset,width,...normal,1],relief:h};
 }
-function evaluateReliefGeometry(g,b,p,details=false,relief=null){
+function evaluateReliefGeometry(g,b,p,details=false,relief=null,cutoff=null,metrics=null){
   seatNeed(seatVector(p,x=>Number.isFinite(x)&&Math.abs(x)<=512),"E_ANALYTIC_RELIEF");
   const q=p.map((v,i)=>v-g[i]),h=[g[4],g[5],g[6]],kind=g[3];
   const fs=[],gs=[],add=(v,d)=>{fs.push(v);gs.push(d)};
@@ -1505,7 +1525,7 @@ function evaluateReliefGeometry(g,b,p,details=false,relief=null){
     delta+=r/2*(1-squares);value=f0+m*delta;
     gradient=good&&(m===1||baseGradient)?gr.map((v,i)=>m*v+(m===1?0:(1-m)*baseGradient[i])+delta*dm[i]):null;
   }
-  const noise=relief!==null&&(m>0||details)?reliefDisplacement(q,relief):null;
+  const noise=relief!==null&&(m>0||details)?reliefDisplacement(q,relief,cutoff===null?null:{base:value,mask:m,cutoff},metrics):null;
   if(noise&&m>0){
     value-=m*noise.value;
     if(gradient)gradient=gradient.map((v,i)=>v-m*noise.gradient[i]-noise.value*dm[i]);
@@ -1910,7 +1930,7 @@ export function traceReliefAnalyticPacket(packet,o,d,options){
   try{profiles=base.ids.map((_,j)=>unpackRelief(w,j));}catch{return {status:"UNRESOLVED"};}
   return traceDisplacedFields(packet.rounded,o,d,options,profiles);
 }
-function traceDisplacedFields(packet,o,d,{budget=256}={},profiles){
+function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}={},profiles){
   const unknown=()=>({status:"UNRESOLVED"}),miss=()=>({status:"MISS"});
   const base=packet?.geometry,data=base?.data,ids=base?.ids,b=packet?.rounding,stride=packetStride(base);
   const vec=v=>seatVector(v,Number.isFinite),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
@@ -1952,10 +1972,10 @@ function traceDisplacedFields(packet,o,d,{budget=256}={},profiles){
   let best=null;
   function search(c){
     const {g,r,kind,L,L0,maskSlope,relief,A:amplitude,D,H}=c;
-    function evaluate(t){
+    function evaluate(t,cutoff=null){
       if(evaluations>=budget)return null;
       evaluations++;
-      try{return evaluateReliefGeometry(g,r,at(t),true,relief);}catch{return null;}
+      try{return evaluateReliefGeometry(g,r,at(t),true,relief,adaptive?cutoff:null,metrics);}catch{return null;}
     }
     function threshold(f,w){
       const max=Math.max(...f),sorted=f.map(x=>x-max).sort((a,b)=>b-a);let sum=0,tau=0;
@@ -1966,7 +1986,7 @@ function traceDisplacedFields(packet,o,d,{budget=256}={},profiles){
       }
       return max+tau;
     }
-    function derivative(a,z,A,Z,M){
+    function derivative(a,z,A,Z,M,direction=dir,signedMaskSlope=maskSlope){
       const h=(z-a)/2,rad=L0*h+guard;
       const lows=M.fs.map(x=>x-rad),highs=M.fs.map(x=>x+rad);
       const maximum=Math.max(...lows);
@@ -1974,7 +1994,7 @@ function traceDisplacedFields(packet,o,d,{budget=256}={},profiles){
         // Convex radial norm: right endpoint; concave inner norm: left.
         const end=(kind===3&&i===1)?A:Z;
         const gradient=end.gs[i];
-        return gradient?Math.min(L0,dot(gradient,dir)+guard):L0;
+        return gradient?Math.min(L0,dot(gradient,direction)+guard):L0;
       });
       const hard=highs.map((v,i)=>v>=maximum?i:-1).filter(i=>i>=0);
       const mlo=Math.min(A.m,Z.m),mhi=Math.max(A.m,Z.m);
@@ -1990,14 +2010,14 @@ function traceDisplacedFields(packet,o,d,{budget=256}={},profiles){
       }
       const mix=m=>(1-m)*hardUpper+m*softUpper;
       let upper=Math.max(mix(mlo),mix(mhi));
-      if(maskSlope>0&&mhi>0&&mlo<1)upper+=r[0]/2*1.5*maskSlope;
+      if(signedMaskSlope>0&&mhi>0&&mlo<1)upper+=r[0]/2*1.5*signedMaskSlope;
       if(amplitude>0&&mhi>0){
         // Noise is C1 across cell boundaries. Each cell has |H_ii|<=12,
         // |H_ij|<=9, hence ||H||_2<=30. Directional slope may use the
         // tighter of global bound and midpoint slope with Hessian margin.
-        const lower=Math.max(-D,dot(M.noise.gradient,dir)-H*h-guard);
+        const lower=Math.max(-D,dot(M.noise.gradient,direction)-H*h-guard);
         upper+=Math.max(-mlo*lower,-mhi*lower);
-        if(mlo<1)upper+=Math.min(amplitude,Math.abs(M.noise.value)+D*h+guard)*1.5*Math.abs(maskSlope);
+        if(mlo<1)upper+=Math.min(amplitude,Math.abs(M.noise.value)+D*h+guard)*1.5*Math.abs(signedMaskSlope);
       }
       const hardUsed=r[0]===0||mlo<1,softUsed=r[0]>0&&mhi>0;
       const active=new Set([...(hardUsed?hard:[]),...(softUsed?soft:[])]);
@@ -2029,11 +2049,16 @@ function traceDisplacedFields(packet,o,d,{budget=256}={},profiles){
     }
     function walk(a,z,A,Z,level){
       if(level>24)return unknown();
-      const mid=(a+z)/2,M=evaluate(mid);if(!M)return unknown();
-      if(M.value>L*(z-a)/2+guard)return miss();
+      const cutoff=L*(z-a)/2+guard,mid=(a+z)/2,M=evaluate(mid,cutoff);if(!M)return unknown();
+      if(M.value>cutoff)return miss();
       A=A??evaluate(a);Z=Z??evaluate(z);
       if(!A||!Z||A.value< -guard)return unknown();
       const bound=derivative(a,z,A,Z,M);
+      if(relief&&A.value>guard&&Z.value>guard){
+        const reverse=derivative(a,z,Z,A,M,dir.map(v=>-v),-maskSlope);
+        if(M.value>Math.max(0,bound.upper,reverse.upper)*(z-a)/2+guard||
+          A.value>Math.max(0,reverse.upper)*(z-a)/2+guard&&Z.value>Math.max(0,bound.upper)*(z-a)/2+guard)return miss();
+      }
       if(bound.upper< -1e-7){
         if(Z.value>guard)return miss();
         if(A.value>guard&&Z.value< -guard)return refine(a,z,A,Z,level);
@@ -2514,10 +2539,13 @@ fn rnNoise(p:vec3f,seed:u32)->vec4f{
   }
   return vec4f(g,v);
 }
-fn rnEval(q:vec3f,h:RnProfile)->vec4f{
+fn rnEval(q:vec3f,h:RnProfile,base:f32,mask:f32,cutoff:f32)->vec4f{
   let a=bitcast<vec4f>(h.a);let b=bitcast<vec4f>(h.b);
   var amp=b.y;var f=b.x/a.w;var v=vec4f(0);var seeds=h.seeds;
   for(var k=0u;k<h.b.w;k++){
+    // Same tail rule as CPU; extra positive margin covers float32 arithmetic.
+    let upper=v.w+amp/(1.0-b.z)*1.00001+0.0000001;
+    if(base-mask*upper>cutoff){return vec4f(v.xyz,upper);}
     if(amp!=0.0){let n=rnNoise((q-a.xyz)*f,seeds[k]);v+=amp*vec4f(f*n.xyz,n.w);}
     amp*=b.z;f*=2.0;
   }
@@ -2536,13 +2564,17 @@ fn rnBounds(h:RnProfile,dir:vec3f)->vec4f{
 }
 struct RrValue {`);
   replace("q:vec3f, normal:vec4f","q:vec3f, normal:vec4f, noise:vec4f");
-  replace("fn rrEval(a:Part,r:RrData,q:vec3f)","fn rrEval(a:Part,r:RrData,q:vec3f,hp:RnProfile)");
-  replace("  if(good&&length(gr)>1e-8)",`  v.noise=rnEval(q,hp);
+  replace("fn rrEval(a:Part,r:RrData,q:vec3f)","fn rrEvalBounded(a:Part,r:RrData,q:vec3f,hp:RnProfile,cutoff:f32)");
+  replace("  if(good&&length(gr)>1e-8)",`  v.noise=rnEval(q,hp,v.value,m,cutoff);
   if(m>0.0){
     let dm=select(r.maskNormal.xyz*(6.0*u*(1.0-u)/r.params.w),vec3f(0),r.params.y==0.0);
     v.value-=m*v.noise.w;gr-=m*v.noise.xyz+v.noise.w*dm;
   }
   if(good&&length(gr)>1e-8)`);
+  replace("fn rrDerivative(",`fn rrEval(a:Part,r:RrData,q:vec3f,hp:RnProfile)->RrValue{
+    return rrEvalBounded(a,r,q,hp,1e30);
+  }
+  fn rrDerivative(`);
   replace("mm:RrValue,L0:f32,guard:f32)","mm:RrValue,L0:f32,guard:f32,nb:vec4f,coordinateGuard:f32)");
   replace("  let hardUsed=w==0.0",`  if(nb.x>0.0&&mhi>0.0){
     let slopeError=nb.z*coordinateGuard+guard*(1.0+nb.y);
@@ -2558,10 +2590,20 @@ struct RrValue {`);
   // Add independent numerical contributions rather than taking their maximum.
   let guard=2e-7*(1.0+max(abs(q0.x),max(abs(q0.y),abs(q0.z)))+span.hi)+coordinateGuard*nb.w+2e-7*nb.x;`);
   replace("  let L=L0+r.params.x*0.75*abs(maskSlope);","  let L=L0+nb.y+(r.params.x*0.5+nb.x)*1.5*abs(maskSlope);");
-  for(const arg of ["mid","lo","hi","t","l","z","((lo+hi)*0.5)"]){
+  replace("rrEval(a,r,q0+mid*dir)","rrEvalBounded(a,r,q0+mid*dir,hp,L*(hi-lo)*0.5+guard)");
+  for(const arg of ["lo","hi","t","l","z","((lo+hi)*0.5)"]){
     replace("rrEval(a,r,q0+"+arg+"*dir)","rrEval(a,r,q0+"+arg+"*dir,hp)");
   }
   replace("rrDerivative(a,r,dir,hi-lo,A,Z,M,L0,guard)","rrDerivative(a,r,dir,hi-lo,A,Z,M,L0,guard,nb,coordinateGuard)");
+  replace("    if(bound.upper< -1e-6){",`    // The reverse derivative bounds the negative forward derivative.
+    // Endpoints and midpoint therefore provide certified positive half spans.
+    if(A.value>guard&&Z.value>guard){
+      let reverse=rrDerivative(a,r,-dir,hi-lo,Z,A,M,L0,guard,nb,coordinateGuard);
+      let h=(hi-lo)*0.5;
+      if(M.value>max(0.0,max(bound.upper,reverse.upper))*h+guard||
+        (A.value>max(0.0,reverse.upper)*h+guard&&Z.value>max(0.0,bound.upper)*h+guard)){continue;}
+    }
+    if(bound.upper< -1e-6){`);
   replace("rrDerivative(a,r,dir,hi-lo,A,Z,R,L0,guard)","rrDerivative(a,r,dir,hi-lo,A,Z,R,L0,guard,nb,coordinateGuard)");
   replace("arrayLength(&roundingParts)!=n||limit","arrayLength(&roundingParts)!=n||arrayLength(&reliefParts)!=n||limit");
   replace("    let h=vec3f(a.v[1].xy,select(a.v[1].z,a.v[1].w,kind==2u))+vec3f(0.0003);",`    let hp=reliefParts[i];if(!rnValid(hp)){return rrStatus(2u,0u);}
@@ -2626,7 +2668,7 @@ export function analyticGpuCamera(packet,{yaw,pitch,zoom,pan=[0,0,0],width,heigh
     if(camera(px,py).o.some(v=>Math.abs(v)>511.99))throw Error("E_ANALYTIC_GPU_CAMERA_DOMAIN");
   return new Float32Array([...a.o,0,...dx,0,...dy,0,...a.d,0]);
 }
-export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
+export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=null){
   // Freeze the model snapshot for this GPU session.
   const rounded=packet.rounded??packet,base=rounded.geometry??rounded,stride=packetStride(base);
   const snapshot={data:base.data.slice(),stride,ids:base.ids.slice()};
@@ -2643,7 +2685,7 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss){
   const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
-  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief);
+  return createGalleryGpu(canvas,shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.

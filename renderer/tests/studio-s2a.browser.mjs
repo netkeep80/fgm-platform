@@ -948,6 +948,9 @@ try{
         const bytes=Buffer.from(derived),id="import_"+hash(bytes);
         await changeGpu(()=>upload(bytes,"generic-relief.json"));
         assert.equal(await gpuCanvas.getAttribute("data-revision"),id);
+        const raster=await gpuCanvas.evaluate(c=>({width:c.width,height:c.height,raster:c.dataset.raster}));
+        assert.ok(raster.width>280&&raster.width<=840&&raster.height*4===raster.width*3);
+        assert.equal(raster.raster,raster.width+"×"+raster.height);
         assert.match(await gallery.locator("#gallery-detail").textContent(),/Геометрический микрорельеф/);
         const first=await gpuCanvas.screenshot();assert.notDeepEqual(first,customGpu);
         await changeGpu(()=>gallery.locator("#gallery-100x").click());
@@ -1505,6 +1508,24 @@ try{
           seedChanged,expanded,displaced,protectedCount:protectedRays.length,reliefPointCount,reliefRegular,reliefFieldMax,reliefNormalMax};
         if(seedChanged<180||expanded<20||displaced<180||gpuUnknown>checked*.35||ambiguous>checked*.03||reliefRegular<reliefPointCount*.9)
           throw Error("A8C2B_COVERAGE "+JSON.stringify(reliefGrid));
+        // A8-D: compile the full-evaluation variant independently and compare
+        // actual GPU ray records, including work, status, owner and normals.
+        const boundedCall="rrEvalBounded(a,r,q0+mid*dir,hp,L*(hi-lo)*0.5+guard)";
+        if(reliefAnalyticRayShader.split(boundedCall).length!==2||reliefMotifRayShader.split(boundedCall).length!==2)
+          throw Error("A8D_PREFIX_SHADER_CONTRACT");
+        const fullPipe=await makePipe(reliefAnalyticRayShader.replace(boundedCall,"rrEval(a,r,q0+mid*dir,hp)")),
+          fullMotifPipe=await makePipe(reliefMotifRayShader.replace(boundedCall,"rrEval(a,r,q0+mid*dir,hp)"));
+        const prefixRays=[...gridRays.filter((_,i)=>i%7===0),...oblique.filter((_,i)=>i%7===0)];
+        let prefixChecked=0;
+        for(const [p,rays,fast,full] of [
+          ...reliefCases.map(p=>[p,prefixRays,reliefPipe,fullPipe]),
+          [withNoise(mr),motifRays.filter((_,i)=>i%17===0),reliefMotifPipe,fullMotifPipe]
+        ]){
+          const a=await runRounded(p,rays,fast),b=await runRounded(p,rays,full);
+          for(let i=0;i<a.length;i++)if(a[i]!==b[i])throw Error("A8D_PREFIX_GPU "+JSON.stringify({i,fast:a[i],full:b[i]}));
+          prefixChecked+=rays.length;
+        }
+        reliefGrid.adaptivePrefix={checked:prefixChecked,exact:true};
         // Compare both appearance layouts, same ray/frame entry, and two fixed zooms.
         // Include a zero-amplitude control using the same binding layout.
         const reliefFrame=await compareRoundedFrames([

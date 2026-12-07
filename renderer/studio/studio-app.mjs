@@ -2767,7 +2767,9 @@ u6Node("project-apply").addEventListener("click",()=>{
           if(generation!==gpuGeneration)return;
           gpu=null;gpuFallback("устройство потеряно · "+reason);
         };
-        const created=research?await createAnalyticGalleryGpu(gpuCanvas,entry.admitted.packet,onLoss):
+        const viewport={cssWidth:Math.max(1,canvas.getBoundingClientRect().width),dpr:window.devicePixelRatio||1};
+        if(!research){gpuCanvas.width=280;gpuCanvas.height=210;}
+        const created=research?await createAnalyticGalleryGpu(gpuCanvas,entry.admitted.packet,onLoss,viewport):
           await createMarsMicroGpu(gpuCanvas,fit,onLoss);
         if(generation!==gpuGeneration||!gpuMode()||!autoGpu()||$("model-gallery").hidden){created.dispose();return;}
         gpu=created;
@@ -2779,13 +2781,13 @@ u6Node("project-apply").addEventListener("click",()=>{
       gpuCanvas.dataset.state="READY";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode=mode;gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.revision=entry.prototype.revision;
       if(research)delete gpuCanvas.dataset.detail;else gpuCanvas.dataset.detail=String(result.levels);
       gpuCanvas.dataset.zoom=String(zoom);gpuCanvas.dataset.uniformBytes=String(result.uniformBytes);
-      gpuCanvas.dataset.ms=String(result.ms);gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
+      gpuCanvas.dataset.ms=String(result.ms);gpuCanvas.dataset.raster=result.width+"×"+result.height;gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
       $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";$("gallery-comparison-labels").hidden=true;
       const adapter=gpu.adapter;
       detail.textContent=note+" Янтарный цвет — неопределённость."+(research?" Цвет непросмотренных поверхностей определяется профилем.":"");
       renderInfo.textContent="WebGPU · "+(adapter.fallback?"программный адаптер":(adapter.vendor||"адаптер"))+
-        (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.ms.toFixed(1)+" мс";
-      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
+        (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.width+"×"+result.height+" · "+result.ms.toFixed(1)+" мс";
+      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",raster:[result.width,result.height],frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
     }catch(error){
       if(!cancelled()){
         gpuFallback(error.message);
@@ -2947,5 +2949,6 @@ u6Node("project-apply").addEventListener("click",()=>{
   for(const event of ["pointerup","pointercancel","lostpointercapture"])target.addEventListener(event,()=>{drag=null});
   target.addEventListener("wheel",e=>{e.preventDefault();scale(e.deltaY>0?1/1.2:1.2,point(e))},{passive:false});
   }
+  window.addEventListener("resize",()=>{if(entry?.admitted?.packet?.reliefData&&gpuMode()&&autoGpu()&&!$("model-gallery").hidden){stopGpu();schedule();}});
   window.addEventListener("hashchange",route);route();
 })();
