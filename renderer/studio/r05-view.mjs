@@ -1408,7 +1408,7 @@ function reliefGeometry(x){
   return {geometry:[...p.center,kind,...half,clip,ratio,sn,cs,0],
     rounding:[r,mask,offset,width,...normal,1]};
 }
-function evaluateReliefGeometry(g,b,p){
+function evaluateReliefGeometry(g,b,p,details=false){
   seatNeed(seatVector(p,x=>Number.isFinite(x)&&Math.abs(x)<=512),"E_ANALYTIC_RELIEF");
   const q=p.map((v,i)=>v-g[i]),h=[g[4],g[5],g[6]],kind=g[3];
   const fs=[],gs=[],add=(v,d)=>{fs.push(v);gs.push(d)};
@@ -1454,7 +1454,8 @@ function evaluateReliefGeometry(g,b,p){
   }
   seatNeed(Number.isFinite(value),"E_ANALYTIC_RELIEF");
   const length=gradient?Math.hypot(...gradient):0;
-  return {value,gradient,normal:length>1e-10&&Number.isFinite(length)?gradient.map(v=>v/length):null};
+  return {value,gradient,normal:length>1e-10&&Number.isFinite(length)?gradient.map(v=>v/length):null,
+    ...(details?{fs,gs,m,local:q}:{})};
 }
 export async function prepareAnalyticReliefResource(descriptor,text){
   const code="E_ANALYTIC_RELIEF";
@@ -1783,6 +1784,147 @@ export function traceAnalyticPacket(packet,o,d){
   const p=at(o,best.l),n=best.nl;
   return {status:"HIT",owner:ids[best.j],part:best.j,t:best.l/length,n,
     rgb:sampleAnalyticPacket(data,best.j,p,n,stride).slice(1),inferred:data[best.j*stride+11]===0};
+}
+
+// A8-B3a — bounded double precision numerical reference, not a certificate.
+// The packet contains the same constraints as B2. No display-side geometry.
+export function traceRoundedAnalyticPacket(packet,o,d,{budget=256}={}){
+  const unknown=()=>({status:"UNRESOLVED"}),miss=()=>({status:"MISS"});
+  const base=packet?.geometry,data=base?.data,ids=base?.ids,b=packet?.rounding,stride=packetStride(base);
+  const vec=v=>seatVector(v,Number.isFinite),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
+  if(!(data instanceof Float32Array)||!(b instanceof Float32Array)||!validStride(stride)||
+    !Array.isArray(ids)||ids.length<1||ids.length>16||data.length!==ids.length*stride||b.length!==ids.length*8||
+    !vec(o)||!vec(d)||o.some(x=>Math.abs(x)>512)||!Number.isInteger(budget)||budget<1||budget>256)return unknown();
+  const mag=Math.hypot(...d);
+  if(!Number.isFinite(mag)||mag<1e-6||mag>512)return unknown();
+  const dir=d.map(x=>x/mag),at=t=>o.map((x,i)=>x+t*dir[i]);
+  const guard=1e-9,depthTol=1e-4,pad=2e-6;
+  let evaluations=0;
+  const finish=x=>({...x,evaluations});
+  const candidates=[];
+  for(let j=0;j<ids.length;j++){
+    const g=data.subarray(j*stride,j*stride+12),r=b.subarray(j*8,j*8+8),kind=g[3];
+    if(!Array.from(g).every(Number.isFinite)||!Array.from(r).every(Number.isFinite)||
+      ![1,2,3].includes(kind)||g.slice(0,3).some(x=>Math.abs(x)>64)||
+      g.slice(4,7).some(x=>x<.25||x>64)||r[0]<0||r[0]>.5||
+      ![0,1].includes(r[1])||r[3]<=0||kind===2&&(g[7]<=0||g[7]>g[4]||g[4]!==g[5]||g[4]!==g[6])||
+      kind===3&&(g[8]<=0||g[8]>=1))return finish(unknown());
+    const half=[g[4],g[5],kind===2?g[7]:g[6]],q=o.map((x,i)=>x-g[i]);
+    let lo=0,hi=2048;
+    for(let i=0;i<3;i++){
+      const h=half[i]+pad;
+      if(dir[i]===0){if(Math.abs(q[i])>h){lo=1;hi=0;break;}continue;}
+      const a=(-h-q[i])/dir[i],z=(h-q[i])/dir[i];
+      lo=Math.max(lo,Math.min(a,z));hi=Math.min(hi,Math.max(a,z));
+    }
+    if(lo>hi)continue;
+    const k=Math.min(g[4],g[5]),L0=Math.max(1,kind===3?Math.hypot(k*g[9]/g[4],k*g[10]/g[5]):1)+1e-12;
+    const maskNormal=Array.from(r.slice(4,7)),maskSlope=r[1]===0?0:dot(maskNormal,dir)/r[3];
+    const delta=r[0]/2, L=L0+delta*1.5*Math.abs(maskSlope);
+    candidates.push({j,g,r,kind,lo,hi,L0,L,maskSlope});
+  }
+  if(b.every((x,i)=>i%8!==0||x===0))return finish(traceAnalyticPacket(base,o,d));
+  candidates.sort((a,b)=>a.lo-b.lo||a.j-b.j);
+  let best=null;
+  function search(c){
+    const {g,r,kind,L,L0,maskSlope}=c;
+    function evaluate(t){
+      if(evaluations>=budget)return null;
+      evaluations++;
+      try{return evaluateReliefGeometry(g,r,at(t),true);}catch{return null;}
+    }
+    function threshold(f,w){
+      const max=Math.max(...f),sorted=f.map(x=>x-max).sort((a,b)=>b-a);let sum=0,tau=0;
+      for(let i=0;i<sorted.length;i++){
+        const next=sum+sorted[i],v=(next-w)/(i+1);
+        if(sorted[i]<=v)break;
+        sum=next;tau=v;
+      }
+      return max+tau;
+    }
+    function derivative(a,z,A,Z,M){
+      const h=(z-a)/2,rad=L0*h+guard;
+      const lows=M.fs.map(x=>x-rad),highs=M.fs.map(x=>x+rad);
+      const maximum=Math.max(...lows);
+      const slope=M.fs.map((_,i)=>{
+        // Convex radial norm: right endpoint; concave inner norm: left.
+        const end=(kind===3&&i===1)?A:Z;
+        const gradient=end.gs[i];
+        return gradient?Math.min(L0,dot(gradient,dir)+guard):L0;
+      });
+      const hard=highs.map((v,i)=>v>=maximum?i:-1).filter(i=>i>=0);
+      const mlo=Math.min(A.m,Z.m),mhi=Math.max(A.m,Z.m);
+      const hardUpper=Math.max(...hard.map(i=>slope[i]));
+      let softUpper=hardUpper,soft=hard;
+      if(r[0]>0&&mhi>0){
+        const w=r[0],tau=threshold(highs,w)+guard;
+        soft=highs.map((v,i)=>v>=maximum-w?i:-1).filter(i=>i>=0);
+        const largest=Math.max(...soft.map(i=>slope[i]));
+        const lowWeights=lows.map(v=>Math.max(0,(v-tau)/w));
+        softUpper=largest;
+        for(const i of soft)softUpper+=lowWeights[i]*Math.min(0,slope[i]-largest);
+      }
+      const mix=m=>(1-m)*hardUpper+m*softUpper;
+      let upper=Math.max(mix(mlo),mix(mhi));
+      if(maskSlope>0&&mhi>0&&mlo<1)upper+=r[0]/2*1.5*maskSlope;
+      const hardUsed=r[0]===0||mlo<1,softUsed=r[0]>0&&mhi>0;
+      const active=new Set([...(hardUsed?hard:[]),...(softUsed?soft:[])]);
+      const radial=kind===2?active.has(0):kind===3&&(active.has(0)||active.has(1));
+      let singular=false;
+      if(radial){
+        const q=M.local;
+        singular=kind===2?Math.hypot(...q)<=h+guard:
+          Math.hypot(q[0]/g[4],q[1]/g[5])<=h*Math.hypot(dir[0]/g[4],dir[1]/g[5])+guard;
+      }
+      return {upper,regular:!singular&&(!hardUsed||hard.length===1)};
+    }
+    function refine(a,z,A,Z,level){
+      while(z-a>depthTol){
+        if(level++>=24)return unknown();
+        const mid=(a+z)/2,M=evaluate(mid);if(!M)return unknown();
+        if(M.value>guard){a=mid;A=M;}
+        else if(M.value< -guard){z=mid;Z=M;}
+        else{
+          const l=Math.max(a,mid-depthTol/4),h=Math.min(z,mid+depthTol/4);
+          const L=l===a?A:evaluate(l),H=h===z?Z:evaluate(h);
+          if(!L||!H||L.value<=guard||H.value>=-guard)return unknown();
+          a=l;z=h;A=L;Z=H;
+        }
+      }
+      const t=(a+z)/2,M=evaluate(t);
+      if(!M||!M.normal||!derivative(a,z,A,Z,M).regular)return unknown();
+      return {status:"HIT",lo:a,hi:z,distance:t,n:M.normal};
+    }
+    function walk(a,z,A,Z,level){
+      if(level>24)return unknown();
+      const mid=(a+z)/2,M=evaluate(mid);if(!M)return unknown();
+      if(M.value>L*(z-a)/2+guard)return miss();
+      A=A??evaluate(a);Z=Z??evaluate(z);
+      if(!A||!Z||A.value< -guard)return unknown();
+      const bound=derivative(a,z,A,Z,M);
+      if(bound.upper< -1e-7){
+        if(Z.value>guard)return miss();
+        if(A.value>guard&&Z.value< -guard)return refine(a,z,A,Z,level);
+      }
+      if(z-a<=depthTol||level===24)return unknown();
+      const left=walk(a,mid,A,M,level+1);
+      return left.status==="MISS"?walk(mid,z,M,Z,level+1):left;
+    }
+    return walk(c.lo,c.hi,null,null,0);
+  }
+  for(const c of candidates){
+    if(best&&c.lo>best.hi+guard)break;
+    const result=search(c);
+    if(result.status==="UNRESOLVED")return finish(unknown());
+    if(result.status!=="HIT")continue;
+    if(!best||result.hi<best.lo-guard)best={...result,j:c.j};
+    else if(result.lo<=best.hi+guard)return finish(unknown());
+  }
+  if(!best)return finish(miss());
+  const p=at(best.distance),j=best.j,n=best.n;
+  return finish({status:"HIT",owner:ids[j],part:j,t:best.distance/mag,n,
+    bracket:[best.lo/mag,best.hi/mag],rgb:sampleAnalyticPacket(data,j,p,n,stride).slice(1),
+    inferred:data[j*stride+11]===0});
 }
 
 // A5b.2: shared packet declarations/appearance, independent analytic ray entry.
