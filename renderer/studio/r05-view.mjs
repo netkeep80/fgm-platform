@@ -1462,7 +1462,7 @@ fn rgb(a:Part,p:vec3f,n:vec3f)->vec3f{
     n.x*a.v[9].xyz+n.y*a.v[10].xyz+n.z*a.v[11].xyz,vec3f(0.0),vec3f(255.0));
 }
 @compute @workgroup_size(64)
-fn diagnostic(@builtin(global_invocation_id) id:vec3u){
+fn samplePacket(@builtin(global_invocation_id) id:vec3u){
   if(id.x>=arrayLength(&queries)){return;}
   let q=queries[id.x];let i=u32(q.p.w);
   if(i>=arrayLength(&parts)){results[id.x]=vec4f(1e30,0,0,0);return;}
