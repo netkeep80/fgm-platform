@@ -50,6 +50,16 @@ relations:
       - documents
     target:
       kind: artifact
+      path: core/docs/fgm-relief-research.md
+  - predicates:
+      - verified_by
+    target:
+      kind: artifact
+      path: core/tests/fgm-relief-research.test.mjs
+  - predicates:
+      - documents
+    target:
+      kind: artifact
       path: docs/requirements-hierarchy.md
 constraints:
   - id: fgm_geometry_examples_execution
