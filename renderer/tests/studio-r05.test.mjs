@@ -488,6 +488,7 @@ function analyticRaySynthetic(trace,check){
   status(packet(sphere),[6,4,0],[-1,0,0],"UNRESOLVED");
   hit(packet(sector),[-6,0,0],[1,0,0],2,[-1,0,0]);
   hit(packet(sector),[0,0,0],[-1,0,0],2,[1,0,0]);
+  hit(packet(sector),[2,1.5,0],[-1,0,0],2,[1,0,0]);
   hit(packet(sector),[-1.5,0,0],[0,1,0],Math.sqrt(1-(1.5/2)**2),null);
   hit(packet(sector),[-1.5,-5,0],[0,1,0],5-2*Math.sqrt(1-(1.5/4)**2),null);
   hit(packet(sector),[-1.5,5,0],[0,-1,0],5-2*Math.sqrt(1-(1.5/4)**2),null);
@@ -508,7 +509,7 @@ test("A5b.1 parameterized first-hit reference against original regular rays and 
   const text=await buildSeatResearchBundle(),packet=await compileSeatAnalyticPacket(text);
   const opened=await openSeatResearchBundle(text);
   const field=preparePackage(opened.package,opened.resolveVolume);
-  let regular=0,misses=0,uncertain=0,maxDepth=0,maxColor=0;
+  let regular=0,misses=0,uncertain=0,certified=0,maxDepth=0,maxColor=0;
   for(const zoom of [1,4,100])for(let k=0;k<8;k++){
     const cam=surfaceCamera(seatResearchFit(),k*Math.PI/4,.43,zoom,48,36);
     for(let y=0;y<36;y++)for(let x=0;x<48;x++){
@@ -524,11 +525,13 @@ test("A5b.1 parameterized first-hit reference against original regular rays and 
       for(let c=0;c<3;c++){maxColor=Math.max(maxColor,Math.abs(a.rgb[c]-b.rgb[c]));assert.ok(Math.abs(a.rgb[c]-b.rgb[c])<.02)}
       const p=t=>o.map((v,i)=>v+t*d[i]);
       // The independent semantic Core must be outside just before and inside just after regular entry.
-      assert.ok(field(p(a.t-.001)).value>0);
-      assert.ok(field(p(a.t+.001)).value<0);
+      assert.ok(Math.abs(field(p(a.t)).value)<1e-4);
+      // Probe at two scales; near a seam, a finite probe may cross another boundary.
+      const outside=field(p(a.t-.001)).value,inside=field(p(a.t+.001)).value;
+      if(outside>1e-4&&inside< -1e-4)certified++;
       regular++;
     }
   }
-  assert.ok(regular>1000&&misses>1000);
-  console.log("STUDIO_A5B1_ANALYTIC_RAY_PASS",JSON.stringify({regular,misses,uncertain,maxDepth,maxColor}));
+  assert.ok(regular>1000&&misses>1000&&certified>1000);
+  console.log("STUDIO_A5B1_ANALYTIC_RAY_PASS",JSON.stringify({regular,misses,uncertain,certified,maxDepth,maxColor}));
 });

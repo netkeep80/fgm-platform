@@ -775,7 +775,7 @@ try{
           const module=device.createShaderModule({code:analyticPacketShader});
           const errors=(await module.getCompilationInfo()).messages.filter(m=>m.type==="error");
           if(errors.length)throw Error(errors.map(e=>e.message).join("\n"));
-          const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"diagnostic"}});
+          const pipeline=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"samplePacket"}});
           const raw=[];
           for(let j=0;j<packet.ids.length;j++)for(let z=0;z<8;z++)for(let y=0;y<8;y++)for(let x=0;x<8;x++){
             const n=[0,0,0];n[(x+y+z)%3]=x%2?1:-1;

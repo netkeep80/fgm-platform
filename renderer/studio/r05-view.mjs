@@ -1462,7 +1462,7 @@ fn rgb(a:Part,p:vec3f,n:vec3f)->vec3f{
     n.x*a.v[9].xyz+n.y*a.v[10].xyz+n.z*a.v[11].xyz,vec3f(0.0),vec3f(255.0));
 }
 @compute @workgroup_size(64)
-fn diagnostic(@builtin(global_invocation_id) id:vec3u){
+fn samplePacket(@builtin(global_invocation_id) id:vec3u){
   if(id.x>=arrayLength(&queries)){return;}
   let q=queries[id.x];let i=u32(q.p.w);
   if(i>=arrayLength(&parts)){results[id.x]=vec4f(1e30,0,0,0);return;}
@@ -1525,7 +1525,7 @@ export function traceAnalyticPacket(packet,o,d){
       }
     }else if(kind===2||kind===3){
       for(const sign of [-1,1])face([0,0,sign],kind===2?data[k+7]:h[2]);
-      if(kind===3)for(const sign of [-1,1])face([data[k+9]/h[0],sign*data[k+10]/h[1],0],0);
+      if(kind===3)for(const sign of (data[k+10]===0?[1]:[-1,1]))face([data[k+9]/h[0],sign*data[k+10]/h[1],0],0);
     }else return unknown();
     let I=kind===1?interval():quad(q,kind===2?[1,1,1]:h,kind===2?h[0]:1,kind===2?3:2);
     if(!I)continue;
@@ -1542,7 +1542,7 @@ export function traceAnalyticPacket(packet,o,d){
           spans.push({...I,h:Math.min(I.h,J.l),nh:J.l<I.h?flip(J.nl):I.nh});
         }else if(Number.isFinite(J.l)&&Math.abs(J.l-I.l)<=eps)uncertain=true;
         if(J.h<I.h-eps){
-          spans.push({...I,l:Math.max(I.l,J.h),nl:J.h>I.l?flip(J.nh):I.nl,tl:false});
+          spans.push({...I,l:Math.max(I.l,J.h),nl:J.h>I.l?flip(J.nh):I.nl,tl:J.h>I.l?false:I.tl});
         }else if(Number.isFinite(J.h)&&Math.abs(J.h-I.h)<=eps)uncertain=true;
       }
     }
