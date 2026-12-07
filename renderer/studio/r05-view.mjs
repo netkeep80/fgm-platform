@@ -2577,6 +2577,11 @@ export const roundedAnalyticFrameShader=roundedAnalyticRayShader+
   analyticFrameShader.slice(analyticFrameShader.indexOf("struct FrameCamera"))
     .replace("tracePacketRay(o,camera.direction.xyz)","traceRoundedRay(o,camera.direction.xyz,256u)");
 export const roundedMotifFrameShader=withMotifShader(roundedAnalyticFrameShader);
+// C2b.2a: frame/present uses exactly the same relief ray kernel as the diagnostic.
+// No gallery admission or model change in this slice.
+const reliefFrameEntry=roundedAnalyticFrameShader.slice(roundedAnalyticFrameShader.indexOf("struct FrameCamera"));
+export const reliefAnalyticFrameShader=reliefAnalyticRayShader+reliefFrameEntry;
+export const reliefMotifFrameShader=reliefMotifRayShader+reliefFrameEntry;
 function activeRounding(packet){
   return packet.rounding instanceof Float32Array&&packet.rounding.some((v,i)=>i%8===0&&v>0);
 }
