@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -460,4 +460,78 @@ test("A5a lowers model graph and resources to common analytic device packet",asy
   });
   await assert.rejects(()=>compileSeatAnalyticPacket(unsupported),/E_ANALYTIC_SUBSET/);
   console.log("STUDIO_A5A_ANALYTIC_PACKET_PASS",JSON.stringify({checks,maxField,maxRGB,bytes:packet.data.byteLength}));
+});
+
+function analyticRaySynthetic(trace,check){
+  const part=(kind,center,half,clip=0,ratio=0,sn=1,cs=0)=>{
+    const a=new Float32Array(48);
+    a.set([...center,kind,...half,clip,ratio,sn,cs,1,...center,0,...half,0,100,120,140,0]);return a;
+  };
+  const packet=(...parts)=>({data:new Float32Array(parts.flatMap(p=>Array.from(p))),ids:parts.map((_,i)=>"p"+i)});
+  const box=part(1,[0,0,0],[2,3,1]),sphere=part(2,[0,0,0],[4,4,4],1),
+    sector=part(3,[0,0,0],[4,2,1],0,.5);
+  const hit=(p,o,d,t,n,owner="p0")=>{
+    const a=trace(p,o,d);
+    check(a.status==="HIT"&&a.owner===owner,"hit "+JSON.stringify({o,d,a,owner}));
+    check(Math.abs(a.t-t)<1e-7,"depth "+JSON.stringify({a,t}));
+    if(n)check(a.n.every((v,i)=>Math.abs(v-n[i])<1e-7),"normal");
+    check(a.rgb.every((v,i)=>v===[100,120,140][i]),"rgb");
+  };
+  const status=(p,o,d,s)=>check(trace(p,o,d).status===s,"status "+JSON.stringify({o,d,s,a:trace(p,o,d)}));
+  hit(packet(box),[0,0,5],[0,0,-1],4,[0,0,1]);
+  hit(packet(box),[0,0,-5],[0,0,2],2,[0,0,-1]);
+  status(packet(box),[2,0,5],[0,0,-1],"UNRESOLVED");
+  status(packet(box),[3,0,5],[0,0,-1],"MISS");
+  status(packet(box),[0,0,0],[0,0,-1],"UNRESOLVED");
+  hit(packet(sphere),[0,0,5],[0,0,-1],4,[0,0,1]);
+  hit(packet(sphere),[6,0,0],[-1,0,0],2,[1,0,0]);
+  status(packet(sphere),[6,4,0],[-1,0,0],"UNRESOLVED");
+  hit(packet(sector),[-6,0,0],[1,0,0],2,[-1,0,0]);
+  hit(packet(sector),[0,0,0],[-1,0,0],2,[1,0,0]);
+  hit(packet(sector),[2,1.5,0],[-1,0,0],2,[1,0,0]);
+  hit(packet(sector),[-1.5,0,0],[0,1,0],Math.sqrt(1-(1.5/2)**2),null);
+  hit(packet(sector),[-1.5,-5,0],[0,1,0],5-2*Math.sqrt(1-(1.5/4)**2),null);
+  hit(packet(sector),[-1.5,5,0],[0,-1,0],5-2*Math.sqrt(1-(1.5/4)**2),null);
+  status(packet(sector),[0,0,5],[0,0,-1],"MISS");
+  status(packet(sector),[1,0,5],[0,0,-1],"MISS");
+  const back=part(1,[0,0,-5],[2,3,1]);
+  hit(packet(back,box),[0,0,5],[0,0,-1],4,[0,0,1],"p1");
+  hit(packet(box,back),[0,0,5],[0,0,-1],4,[0,0,1]);
+  status(packet(box,box),[0,0,5],[0,0,-1],"UNRESOLVED");
+  const mutated=part(3,[2,0,0],[6,2,1],0,.25);
+  hit(packet(mutated),[-10,0,0],[1,0,0],6,[-1,0,0]);
+  hit(packet(mutated),[2,0,0],[-1,0,0],1.5,[1,0,0]);
+}
+test("A5b.1 synthetic analytic ray intervals",()=>{
+  analyticRaySynthetic(traceAnalyticPacket,(ok,msg)=>assert.ok(ok,msg));
+});
+test("A5b.1 parameterized first-hit reference against original regular rays and Core",async()=>{
+  const text=await buildSeatResearchBundle(),packet=await compileSeatAnalyticPacket(text);
+  const opened=await openSeatResearchBundle(text);
+  const field=preparePackage(opened.package,opened.resolveVolume);
+  let regular=0,misses=0,uncertain=0,certified=0,maxDepth=0,maxColor=0;
+  for(const zoom of [1,4,100])for(let k=0;k<8;k++){
+    const cam=surfaceCamera(seatResearchFit(),k*Math.PI/4,.43,zoom,48,36);
+    for(let y=0;y<36;y++)for(let x=0;x<48;x++){
+      const {o,d}=cam(x,y),a=traceAnalyticPacket(packet,o,d),b=seatResearchRay(o,d);
+      if(a.status==="UNRESOLVED"){uncertain++;continue;}
+      if(b.status==="UNRESOLVED")continue;
+      assert.equal(a.status,b.status);
+      if(a.status==="MISS"){misses++;continue;}
+      assert.equal(a.owner,b.owner);
+      maxDepth=Math.max(maxDepth,Math.abs(a.t-b.t));
+      assert.ok(Math.abs(a.t-b.t)<2e-5);
+      assert.ok(a.n.every((v,i)=>Math.abs(v-b.n[i])<2e-5));
+      for(let c=0;c<3;c++){maxColor=Math.max(maxColor,Math.abs(a.rgb[c]-b.rgb[c]));assert.ok(Math.abs(a.rgb[c]-b.rgb[c])<.02)}
+      const p=t=>o.map((v,i)=>v+t*d[i]);
+      // The independent semantic Core must be outside just before and inside just after regular entry.
+      assert.ok(Math.abs(field(p(a.t)).value)<1e-4);
+      // Probe at two scales; near a seam, a finite probe may cross another boundary.
+      const outside=field(p(a.t-.001)).value,inside=field(p(a.t+.001)).value;
+      if(outside>1e-4&&inside< -1e-4)certified++;
+      regular++;
+    }
+  }
+  assert.ok(regular>1000&&misses>1000&&certified>1000);
+  console.log("STUDIO_A5B1_ANALYTIC_RAY_PASS",JSON.stringify({regular,misses,uncertain,certified,maxDepth,maxColor}));
 });
