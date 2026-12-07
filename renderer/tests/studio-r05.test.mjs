@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -855,4 +855,130 @@ test("A8-B2 portable rounded resources, field and analytic gradient",async()=>{
     const d=p.model.volumes.rounded_stem;p.model.volumes.conflict={...d,format:"axis_sector_v1"};
   })));
   console.log("STUDIO_A8B2_ROUNDED_PACKET_PASS",JSON.stringify({checked,regular,near,changed,maxField,maxGradient,bytes:packet.rounding.byteLength,negative:19,oldViewerReject:true}));
+});
+
+
+test("A8-B3a bounded rounded rays: real depth, conservative order and regular normals",()=>{
+  const part=(kind,center,half,extra=[0,0,0,0],width=.125,mask=[0,0,1,0,0,0])=>{
+    const data=new Float32Array(48);
+    data.set([...center,kind,...half,extra[0],...extra.slice(1),1,...center,0,1,1,1,0,80,120,160,0]);
+    return {data,rounding:new Float32Array([width,...mask,1])};
+  };
+  const make=(...parts)=>({geometry:{ids:parts.map((_,i)=>"part"+i),data:new Float32Array(parts.flatMap(p=>Array.from(p.data)))},
+    rounding:new Float32Array(parts.flatMap(p=>Array.from(p.rounding)))});
+  const box=part(1,[0,0,0],[1,1,1]),sphere=part(2,[0,0,0],[2,2,2],[1,0,0,0]),
+    sector=part(3,[0,0,0],[2,3,1],[0,.5,1,0]);
+  const b=make(box),trace=(p,o,d,options)=>traceRoundedAnalyticPacket(p,o,d,options);
+  const corner=trace(b,[3,.98,0],[-1,0,0]);
+  assert.equal(corner.status,"HIT");
+  assert.ok(corner.bracket[0]<=2.045&&corner.bracket[1]>=2.045);
+  assert.ok(Math.abs(corner.t-2.045)<=1e-4);
+  assert.ok(Math.hypot(corner.n[0]-2/Math.sqrt(13),corner.n[1]-3/Math.sqrt(13),corner.n[2])<.001);
+  assert.ok(corner.evaluations<=256);
+  const face=trace(b,[3,0,0],[-2,0,0]);assert.equal(face.status,"HIT");
+  assert.ok(face.bracket[0]<=1&&face.bracket[1]>=1);
+  assert.deepEqual(face.n,[1,0,0]);
+  const protectedBox=make(part(1,[0,0,0],[1,1,1],[0,0,0,0],.125,[1,0,1,1,0,0]));
+  const protectedFace=trace(protectedBox,[-3,.98,0],[1,0,0]);
+  assert.equal(protectedFace.status,"HIT");assert.ok(Math.abs(protectedFace.t-2)<1e-4);
+  assert.equal(trace(make(sector),[-.5,0,3],[0,0,-1]).status,"MISS");
+  assert.equal(trace(b,[0,0,0],[1,0,0]).status,"UNRESOLVED");
+  assert.equal(trace(b,[3,1,0],[-1,0,0]).status,"UNRESOLVED");
+  assert.equal(trace(b,[3,1.01,0],[-1,0,0]).status,"MISS");
+  assert.equal(trace(b,[3,.98,0],[-1,0,0],{budget:1}).status,"UNRESOLVED");
+  assert.equal(trace(make(box,box),[3,0,0],[-1,0,0]).status,"UNRESOLVED");
+  const zero=make(part(1,[0,0,0],[1,1,1],[0,0,0,0],0));
+  assert.deepEqual(trace(zero,[3,.98,0],[-1,0,0]),{...traceAnalyticPacket(zero.geometry,[3,.98,0],[-1,0,0]),evaluations:0});
+  const front=trace(make(part(1,[-3,0,0],[1,1,1]),box),[4,0,0],[-1,0,0]);
+  assert.equal(front.status,"HIT");assert.equal(front.owner,"part1");
+  let hits=0,misses=0,unresolved=0,changed=0,maxError=0,maxNormal=0,maxWork=0,checked=0;
+  // Independent dense sign sampling and bisection; zero sample must not
+  // hide a subsequent negative sample. This is not an interval certificate.
+  for(const shape of [box,sphere,sector]){
+    const p=make(shape);
+    for(const direction of [[0,0,-1],[-1,0,0],[0,-1,0]]){
+      const axis=direction.findIndex(x=>x!==0),other=[0,1,2].filter(i=>i!==axis);
+      for(let i=0;i<21;i++)for(let j=0;j<21;j++){
+        const o=[0,0,0];o[axis]=5;o[other[0]]=(i-10+.17)*.27;o[other[1]]=(j-10+.31)*.27;
+        const at=t=>o.map((x,k)=>x+t*direction[k]),field=t=>sampleRoundedAnalyticPacket(p,0,at(t)).value;
+        const result=trace(p,o,direction);maxWork=Math.max(maxWork,result.evaluations);
+        let bracket=null,last=field(0);
+        for(let k=1;k<=500;k++){
+          const next=k*.02,v=field(next);
+          if(last>=0&&v<0){bracket=[next-.02,next];break;}
+          last=v;
+        }
+        let want=null;
+        if(bracket){for(let k=0;k<40;k++){
+          const m=(bracket[0]+bracket[1])/2;
+          if(field(m)>=0)bracket[0]=m;else bracket[1]=m;
+        }want=(bracket[0]+bracket[1])/2;}
+        if(result.status==="HIT"){
+          assert.ok(want!==null,JSON.stringify({o,direction,result}));
+          assert.ok(want>=result.bracket[0]-1e-9&&want<=result.bracket[1]+1e-9,JSON.stringify({o,direction,result,want}));
+          maxError=Math.max(maxError,Math.abs(want-result.t));
+          const point=at(want),h=1e-6;
+          const g=[0,1,2].map(axis=>{
+            const l=point.slice(),r=point.slice();l[axis]-=h;r[axis]+=h;
+            return (sampleRoundedAnalyticPacket(p,0,r).value-sampleRoundedAnalyticPacket(p,0,l).value)/(2*h);
+          }),len=Math.hypot(...g);
+          const err=Math.hypot(...result.n.map((v,i)=>v-g[i]/len));
+          assert.ok(err<.01);maxNormal=Math.max(maxNormal,err);hits++;
+          const old=traceAnalyticPacket(p.geometry,o,direction);
+          if(old.status==="HIT"&&result.t-old.t>1e-4)changed++;
+        }else if(result.status==="MISS"){assert.equal(want,null);misses++;}
+        else unresolved++;
+        checked++;
+      }
+    }
+  }
+  assert.ok(hits>400&&misses>1000&&changed>10&&maxWork<=256&&unresolved<checked*.15,
+    JSON.stringify({checked,hits,misses,unresolved,changed,maxWork}));
+  console.log("STUDIO_A8B3A_ROUNDED_RAYS_PASS",JSON.stringify({checked,hits,misses,unresolved,changed,maxError,maxNormal,maxWork,corner:corner.t}));
+
+  // Off-axis rays and mixed ownership: deterministic independent scan.
+  const shapes=[
+    make(part(1,[0,0,0],[1,1,1],[0,0,0,0],.125,[1,-.4,1,1,0,0])),
+    make(sphere),
+    make(part(3,[0,0,0],[2,3,1],[0,.5,Math.SQRT1_2,Math.SQRT1_2])),
+    make(sector,part(1,[0,0,-1.7],[.8,.8,.5],[0,0,0,0],0))
+  ];
+  let state=0x5fa854;
+  const rng=()=>{state=(Math.imul(state,1664525)+1013904223)>>>0;return state/4294967296};
+  const vec=()=>Array.from({length:3},()=>rng()*2-1);
+  const unit=v=>{const l=Math.hypot(...v);return v.map(x=>x/l)};
+  let obliqueHits=0,obliqueMisses=0,obliqueUnresolved=0,maxOblique=0;
+  const work=[],shapeResults=[];
+  for(const [si,p] of shapes.entries()){
+    let h=0,m=0,u=0;
+    for(let i=0;i<160;i++){
+      const o=unit(vec()).map(x=>x*5),target=vec().map(x=>x*2.7),d=unit(target.map((x,j)=>x-o[j]));
+      const at=t=>o.map((x,j)=>x+t*d[j]),field=t=>Math.min(...p.geometry.ids.map((_,j)=>sampleRoundedAnalyticPacket(p,j,at(t)).value));
+      const result=trace(p,o,d);work.push(result.evaluations);
+      let bracket=null,last=field(0);
+      for(let k=1;k<=1400;k++){
+        const x=k*.008,v=field(x);if(last>=0&&v<0){bracket=[x-.008,x];break}last=v;
+      }
+      let want=null;
+      if(bracket){for(let k=0;k<40;k++){
+        const x=(bracket[0]+bracket[1])/2;
+        if(field(x)>=0)bracket[0]=x;else bracket[1]=x;
+      }want=(bracket[0]+bracket[1])/2}
+      if(result.status==="HIT"){
+        assert.ok(want!==null&&want>=result.bracket[0]-1e-8&&want<=result.bracket[1]+1e-8,
+          JSON.stringify({si,i,o,d,result,want}));
+        const point=at(want),values=p.geometry.ids.map((_,j)=>sampleRoundedAnalyticPacket(p,j,point).value);
+        assert.ok(Math.abs(values[result.part])<1e-8&&values.every(v=>v>=-1e-8));
+        maxOblique=Math.max(maxOblique,Math.abs(want-result.t));obliqueHits++;h++;
+      }else if(result.status==="MISS"){assert.equal(want,null);obliqueMisses++;m++;}
+      else {obliqueUnresolved++;u++;}
+    }
+    assert.ok(h>20&&m>50&&u<=8);
+    shapeResults.push({si,h,m,u});
+  }
+  work.sort((a,b)=>a-b);
+  assert.ok(obliqueHits>180&&obliqueMisses>350&&obliqueUnresolved<=20&&work.at(-1)<=256);
+  console.log("STUDIO_A8B3A_OBLIQUE_PASS",JSON.stringify({checked:640,hits:obliqueHits,misses:obliqueMisses,
+    unresolved:obliqueUnresolved,maxDepth:maxOblique,p50:work[Math.floor(work.length*.5)],
+    p95:work[Math.floor(work.length*.95)],maxWork:work.at(-1),shapeResults}));
 });
