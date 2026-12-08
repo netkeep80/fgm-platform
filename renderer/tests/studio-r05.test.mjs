@@ -1351,6 +1351,25 @@ test("A8-D silhouette footprint samples explicit HIT/MISS boundaries, never matc
   const same=original.slice();same[7]=255;same[11]=255;const before=same.slice();assert.equal(recoverReliefPixels(packet,same,12,3,1,params,0,0,1024).edgeRetried,0);assert.deepEqual(same,before);
 });
 
+test("A8-D settled silhouette refinement has no raster-order 1024 edge cutoff",async()=>{
+  const geometry={ids:["neutral"],data:new Float32Array(48)};
+  geometry.data.set([0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,140,140,140,0]);
+  const words=new Uint32Array(12),f=new Float32Array(words.buffer);f.set([0,0,0,1,3,0,.25]);words[7]=4;words.set([1,2,3,4],8);
+  const packet={rounded:{geometry,rounding:new Float32Array([0,0,0,1,0,0,0,1])},reliefData:words};
+  const width=3,height=630,rowBytes=12,params=new Float32Array([3,.9,0,0,0,.5,0,0,0,0,0,0,-1,0,0,0]);
+  const original=new Uint8Array(rowBytes*height);
+  for(let y=0;y<height;y++)original.set([99,99,99,255,18,27,40,64,18,27,40,64],y*rowBytes);
+  const bounded=original.slice(),c=recoverReliefPixels(packet,bounded,rowBytes,width,height,params,0,0,1024);
+  assert.equal(c.edgeRetried,1024);assert.equal(c.edgeRays,4096);assert.equal(bounded[(height-1)*rowBytes+3],255);
+  const run=async pixels=>{let tick=0,yields=0;const counts=await refineReliefPixels(packet,pixels,rowBytes,width,height,params,{clock:()=>tick++,sliceMs:64,yieldTask:async()=>{yields++;}});assert.ok(yields>0);return counts;};
+  const pixels=original.slice(),full=await run(pixels);
+  assert.equal(full.edgeRetried,1260);assert.equal(full.edgeRays,20160);assert.equal(full.edgeSampled,1260);assert.equal(full.edgeMixed,630);assert.equal(full.remaining,0);
+  for(let y=0;y<height;y++){assert.equal(pixels[y*rowBytes+3],128);assert.equal(pixels[y*rowBytes+7],128);assert.deepEqual(pixels.subarray(y*rowBytes+8,y*rowBytes+12),original.subarray(y*rowBytes+8,y*rowBytes+12));}
+  const repeat=original.slice();assert.deepEqual(await run(repeat),full);assert.deepEqual(repeat,pixels);
+  let ticks=0,yields=0;const cancelled=original.slice(),stop=await refineReliefPixels(packet,cancelled,rowBytes,width,height,params,{clock:()=>ticks++,sliceMs:64,yieldTask:async()=>{yields++;},cancelled:()=>yields>=40});
+  assert.equal(stop,null);assert.ok(cancelled.some((v,i)=>i%4===3&&v===128));assert.equal(cancelled[(height-1)*rowBytes+3],255);
+});
+
 test("A8-D actual relief bundle: 48 views of the same field on float32 camera rays",async()=>{
   const model=await admitAnalyticBundle(await buildReliefSeatBundle()),w=64,h=48;let checked=0;
   for(const pitch of [Math.asin(1/Math.sqrt(3)),0,-.43])for(const zoom of [1,1.73,10,100])

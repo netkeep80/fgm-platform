@@ -2818,10 +2818,10 @@ export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,l
   const it=reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,subpixelLimit,edgeLimit,false);
   let next;do{next=it.next();}while(!next.done);return next.value;
 }
-// Same recovery algorithm, resumed on the event loop. The per-frame center
-// budget is the actual pixel count, not a raster-order prefix of 8192.
+// Cooperative final refinement: center, unresolved footprints and explicit
+// silhouettes are bounded by the actual frame, not a raster-order prefix.
 export async function refineReliefPixels(packet,pixels,rowBytes,width,height,params,{cancelled=()=>false,yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0)),clock=()=>performance.now(),sliceMs=8}={}){
-  const it=reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,width*height,width*height,1024,true);
+  const it=reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,width*height,width*height,width*height,true);
   let start=clock(),next;
   while(true){
     if(cancelled()){it.return();return null;}
@@ -2835,7 +2835,7 @@ function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,s
     pixels.length===rowBytes*height&&params instanceof Float32Array&&params.length===16&&
     params.every(Number.isFinite)&&Number.isInteger(limit)&&limit>=0&&limit<=(complete?width*height:8192)&&
     Number.isInteger(subpixelLimit)&&subpixelLimit>=0&&subpixelLimit<=(complete?width*height:2048)&&
-    Number.isInteger(edgeLimit)&&edgeLimit>=0&&edgeLimit<=1024,"E_ANALYTIC_RECOVERY");
+    Number.isInteger(edgeLimit)&&edgeLimit>=0&&edgeLimit<=(complete?width*height:1024),"E_ANALYTIC_RECOVERY");
   const f=Math.fround,d=Array.from(params.subarray(12,15)),clamp=new Uint8ClampedArray(3);
   const trace=prepareReliefParallelTracer(packet,d);
   const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,subpixelRetried:0,subpixelRays:0,sampled:0,mixed:0,remaining:0,edgeRetried:0,edgeRays:0,edgeSampled:0,edgeMixed:0};
@@ -2860,17 +2860,22 @@ function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,s
   // The final canvas remains opaque.
   const toLinear=v=>{const c=v/255;return c<=.04045?c/12.92:Math.pow((c+.055)/1.055,2.4)};
   const toRgb=v=>255*(v<=.0031308?12.92*v:1.055*Math.pow(v,1/2.4)-.055);
-  function sampleFootprint(x,y){
+  function* sampleFootprint(x,y,n=2){
     const sum=[0,0,0];let hits=0,allResolved=true;
-    for(const dy of [-.25,.25])for(const dx of [-.25,.25]){
-      const o=[0,1,2].map(j=>params[j]+(x+dx)*params[4+j]+(y+dy)*params[8+j]);
-      const v=trace(o);
-      if(v.status==="UNRESOLVED"){allResolved=false;continue;}
-      const rgb=v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40];
-      if(v.status==="HIT")hits++;
-      for(let j=0;j<3;j++)sum[j]+=toLinear(rgb[j]);
+    for(let j=0;j<n;j++){
+      if(complete)yield;
+      const dy=(j+.5)/n-.5;
+      for(let i=0;i<n;i++){
+        const dx=(i+.5)/n-.5;
+        const o=[0,1,2].map(k=>params[k]+(x+dx)*params[4+k]+(y+dy)*params[8+k]);
+        const v=trace(o);
+        if(v.status==="UNRESOLVED"){allResolved=false;continue;}
+        const rgb=v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40];
+        if(v.status==="HIT")hits++;
+        for(let k=0;k<3;k++)sum[k]+=toLinear(rgb[k]);
+      }
     }
-    return allResolved?{rgb:sum.map(v=>toRgb(v/4)),mixed:hits>0&&hits<4}:null;
+    return allResolved?{rgb:sum.map(v=>toRgb(v/(n*n))),mixed:hits>0&&hits<n*n}:null;
   }
   let visited=0;
   outer:for(let y=0;y<height;y++)for(let x=0;x<width;x++){
@@ -2879,7 +2884,7 @@ function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,s
     if(pixels[i+3]!==0)continue;
     if(visited++>=counts.retried-counts.resolved||counts.subpixelRetried>=subpixelLimit)break outer;
     counts.subpixelRetried++;counts.subpixelRays+=4;yield;
-    const sampled=sampleFootprint(x,y);if(!sampled)continue;
+    const sampled=yield* sampleFootprint(x,y);if(!sampled)continue;
     clamp.set(sampled.rgb);pixels.set(clamp,i);pixels[i+3]=128;
     counts.sampled++;if(sampled.mixed)counts.mixed++;
   }
@@ -2895,8 +2900,10 @@ function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,s
       const other=a===64?255:64;
       if(!(x>0&&status[y*width+x-1]===other||x+1<width&&status[y*width+x+1]===other||
         y>0&&status[(y-1)*width+x]===other||y+1<height&&status[(y+1)*width+x]===other))continue;
-      counts.edgeRetried++;counts.edgeRays+=4;yield;
-      const sampled=sampleFootprint(x,y);if(!sampled)continue;
+      // Settled silhouettes use 4×4; the bounded synchronous preview stays 2×2.
+      const n=complete?4:2;
+      counts.edgeRetried++;counts.edgeRays+=n*n;yield;
+      const sampled=yield* sampleFootprint(x,y,n);if(!sampled)continue;
       const i=y*rowBytes+x*4;clamp.set(sampled.rgb);pixels.set(clamp,i);pixels[i+3]=128;
       counts.edgeSampled++;if(sampled.mixed)counts.edgeMixed++;
     }
