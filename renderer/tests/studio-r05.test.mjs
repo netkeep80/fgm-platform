@@ -1586,6 +1586,9 @@ test("A8-D исследование: 6/8 октав, сохранение сем
 
 
 test("A8-D six-octave candidate is deterministic and preserves the original model seed",async()=>{
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
   const source=await buildReliefSeatBundle(),old=await admitAnalyticBundle(source),raw=await deriveExtendedReliefBundle(source),next=await admitAnalyticBundle(raw);
   assert.equal(raw,await deriveExtendedReliefBundle(source));assert.notEqual(next.digest,old.digest);
   const a=JSON.parse(source),b=JSON.parse(raw),p=JSON.parse(a.package),q=JSON.parse(b.package);
@@ -1612,8 +1615,34 @@ test("A8-D six-octave candidate is deterministic and preserves the original mode
     x.relief.unit=.25;x.relief.frequency=8;
     const bad=canonical(x);await assert.rejects(()=>prepareAnalyticReliefResource({format:d.format,sha256:hash(bad)},bad));
   }
+  // Tamper with an added seed and recompute every content digest: admission
+  // must still reject the invalid seed derivation, not merely a stale hash.
+  const first=q.model.contributions[0].field.program.nodes[0].source,descriptor=q.model.volumes[first];
+  const resource=JSON.parse(b.resources[descriptor.sha256]);resource.relief.seeds[5]^=1;resource.relief.seeds[5]>>>=0;
+  delete b.resources[descriptor.sha256];const changed=canonical(resource);descriptor.sha256=hash(changed);b.resources[descriptor.sha256]=changed;
+  bb.model=hash(canonical(["fgm:model:1",{format:q.format,interpreter:q.interpreter,model:q.model}]));
+  b.package=canonical(q);b.appearance=canonical(bb);b.appearance_sha256=hash(b.appearance);
+  await assert.rejects(()=>admitAnalyticBundle(canonical(b)),/E_SEAT_BUNDLE/);
   await assert.rejects(()=>deriveExtendedReliefBundle(raw));
   const trace=prepareReliefParallelTracer(next.packet,[0,0,-1]);
   assert.deepEqual(trace([12,12,30]),traceReliefAnalyticPacket(next.packet,[12,12,30],[0,0,-1]));
-  console.log("STUDIO_A8D_EXTENDED_BUNDLE_PASS",JSON.stringify({old:old.digest,next:next.digest,words:w.length,seedPrefix:true}));
+  // Whole-scene comparison, not isolated per-part roots. Use one fixed
+  // full-field camera for both packets, including occlusion/owner changes.
+  let checked=0,oldUnknown=0,newUnknown=0,changedOwner=0,changedStatus=0,changedDepth=0;
+  const fit=analyticPacketFit(next.packet),views=[];
+  for(const yaw of [0,Math.PI/2,Math.PI,3*Math.PI/2])for(const zoom of [1,4,10,100]){
+    const cam=surfaceCamera(fit,yaw,Math.asin(1/Math.sqrt(3)),zoom,32,24),d=cam(0,0).d;
+    const before=prepareReliefParallelTracer(old.packet,d),after=prepareReliefParallelTracer(next.packet,d);
+    let unknown=0,hits=0;
+    for(let y=0;y<24;y++)for(let x=0;x<32;x++){
+      const o=cam(x,y).o,a=before(o),b=after(o);checked++;
+      oldUnknown+=+(a.status==="UNRESOLVED");newUnknown+=+(b.status==="UNRESOLVED");unknown+=+(b.status==="UNRESOLVED");hits+=+(b.status==="HIT");
+      if(a.status==="UNRESOLVED"||b.status==="UNRESOLVED")continue;
+      changedStatus+=+(a.status!==b.status);
+      if(a.status==="HIT"&&b.status==="HIT"){changedOwner+=+(a.owner!==b.owner);changedDepth+=+(Math.abs(a.t-b.t)>1e-5);}
+    }
+    views.push({yaw,zoom,unknown,hits});
+  }
+  assert.equal(checked,12288);assert.ok(changedDepth>0);
+  console.log("STUDIO_A8D_EXTENDED_BUNDLE_PASS",JSON.stringify({old:old.digest,next:next.digest,words:w.length,seedPrefix:true,checked,oldUnknown,newUnknown,changedOwner,changedStatus,changedDepth,views}));
 });
