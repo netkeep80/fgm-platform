@@ -2336,6 +2336,16 @@ fn rgb(a:Part,p:vec3f,n:vec3f)->vec3f{
 export const analyticMotifPacketShader=withMotifShader(analyticPacketShader);
 export const analyticMotifRayShader=withMotifShader(analyticRayShader);
 export const analyticMotifFrameShader=withMotifShader(analyticFrameShader);
+export function analyticNavigationShader(code){
+  const rules=[
+    ["const rayEps:f32=0.00015;","const rayEps:f32=0.0;"],
+    ["if(s.amb!=0u||s.hi-s.lo<=rayEps||s.lo<=rayEps||\n    s.tie!=0u||length(s.nlo)<0.5||s.lo>2048.0){\n    v.amb=1u;return v;\n  }","if(s.hi<=s.lo||s.lo<=0.0||length(s.nlo)<0.5||s.lo>2048.0){return v;}"],
+    ["if(c.amb!=0u||c.tie!=0u){return rayStatus(2);}","// Macro preview chooses the first regular interval in stable packet order."],
+    ["if(inner.amb!=0u){v.amb=1u;return v;}","// A zero-width tangency does not subtract a positive interval."]
+  ];
+  for(const [from,to] of rules){seatNeed(code.split(from).length===2,"E_ANALYTIC_NAVIGATION_SHADER");code=code.replace(from,to);}
+  return code;
+}
 // A8-B3b.1 numerical WGSL diagnostic. No production gallery path yet.
 export const roundedAnalyticRayShader=analyticPacketShader.slice(0,analyticPacketShader.indexOf("@compute"))+`
 @group(0) @binding(4) var<storage,read> roundingParts:array<RrData>;
@@ -2863,7 +2873,7 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=nul
   const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
-  return createGalleryGpu(canvas,hasRelief?reliefInteractiveShader(reliefRecoveryShader(shader)):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params,cancelled)=>refineReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,{cancelled}):null,hasRelief?(motif?analyticMotifFrameShader:analyticFrameShader):null);
+  return createGalleryGpu(canvas,hasRelief?reliefInteractiveShader(reliefRecoveryShader(shader)):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params,cancelled)=>refineReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,{cancelled}):null,hasRelief?analyticNavigationShader(motif?analyticMotifFrameShader:analyticFrameShader):null);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.

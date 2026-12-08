@@ -974,7 +974,8 @@ try{
         assert.equal(recovery.subpixelRays,recovery.subpixelRetried*4);assert.equal(recovery.retried,recovery.initial);
         console.log("STUDIO_A8D_SEAT_RECOVERY",JSON.stringify(recovery));
         const prior=await gpuCanvas.getAttribute("data-preview-frame");
-        const initialRect=await gpuCanvas.boundingBox(),initialDescription=await gallery.locator("#gallery-detail").textContent();
+        const viewportRect=()=>gallery.locator("#gallery-viewport").evaluate(el=>{const r=el.getBoundingClientRect();return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height}});
+        const initialRect=await viewportRect(),initialDescription=await gallery.locator("#gallery-detail").textContent();
         const area=await gpuCanvas.boundingBox();await gallery.mouse.move(area.x+area.width*.5,area.y+area.height*.5);await gallery.mouse.down();
         let previewMs;
         try{
@@ -993,20 +994,33 @@ try{
             return Number(c.dataset.previewFrame||0)>Number(old||0)&&Number(c.dataset.renderEpoch)<Number(c.dataset.requestedEpoch)&&!c.dataset.recovery&&c.dataset.state!=="READY";
           },prior,{timeout:120000});
           previewMs=Number(await gpuCanvas.getAttribute("data-ms"));
-          assert.deepEqual(await gpuCanvas.boundingBox(),initialRect);
+          assert.deepEqual(await viewportRect(),initialRect);
           assert.equal(await gallery.locator("#gallery-detail").textContent(),initialDescription);
           assert.match(await gallery.locator("#gallery-frame-status").textContent(),/макрогеометрия/);
           assert.ok(await gallery.locator("#gallery-viewport").evaluate(el=>el.hasPointerCapture(1)));
           const png=await gpuCanvas.screenshot();
-          // screenshot exists, geometry is presented rather than a blank canvas;
-          // detailed preview-pixel witness is separately covered by GPU lanes.
-          assert.ok(png.length>100);
+          const pixelStats=await gallery.evaluate(async bytes=>{
+            const bitmap=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
+            const c=document.createElement("canvas");c.width=bitmap.width;c.height=bitmap.height;
+            const ctx=c.getContext("2d");ctx.drawImage(bitmap,0,0);bitmap.close();
+            const p=ctx.getImageData(0,0,c.width,c.height).data;
+            let gray=0,amber=0,foreground=0;
+            for(let i=0;i<p.length;i+=4){
+              const [r,g,b]=p.subarray(i,i+3);
+              if(r===90&&g===101&&b===114)gray++;
+              if(r===212&&g===156&&b===79)amber++;
+              if(r!==18||g!==27||b!==40)foreground++;
+            }
+            return {gray,amber,foreground};
+          },Array.from(png));
+          assert.equal(pixelStats.gray,0);assert.equal(pixelStats.amber,0);assert.ok(pixelStats.foreground>100);
+          console.log("STUDIO_A8D_MACRO_PREVIEW_PASS",JSON.stringify(pixelStats));
         }finally{
           await gallery.evaluate(()=>{clearInterval(globalThis.__a8InputStream);delete globalThis.__a8InputStream;});await gallery.mouse.up();
         }
         await gallery.waitForFunction(()=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.renderEpoch===c.dataset.requestedEpoch;},{},{timeout:120000});
         const final=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));assert.equal(final.retried,final.initial);
-        assert.deepEqual(await gpuCanvas.boundingBox(),initialRect);
+        assert.deepEqual(await viewportRect(),initialRect);
         assert.equal(await gallery.locator("#gallery-detail").textContent(),initialDescription);
         const finalMs=Number(await gpuCanvas.getAttribute("data-ms"));
         assert.ok(Number.isFinite(previewMs)&&previewMs>=0&&Number.isFinite(finalMs)&&finalMs>=0);
