@@ -974,6 +974,8 @@ try{
         assert.equal(recovery.subpixelRays,recovery.subpixelRetried*4);assert.equal(recovery.retried,recovery.initial);
         console.log("STUDIO_A8D_SEAT_RECOVERY",JSON.stringify(recovery));
         const prior=await gpuCanvas.getAttribute("data-preview-frame");
+        const viewportRect=()=>gallery.locator("#gallery-viewport").evaluate(el=>{const r=el.getBoundingClientRect();return {x:r.x+scrollX,y:r.y+scrollY,width:r.width,height:r.height}});
+        const initialRect=await viewportRect(),initialDescription=await gallery.locator("#gallery-detail").textContent();
         const area=await gpuCanvas.boundingBox();await gallery.mouse.move(area.x+area.width*.5,area.y+area.height*.5);await gallery.mouse.down();
         let previewMs;
         try{
@@ -984,7 +986,7 @@ try{
             const c=document.querySelector("#gallery-gpu-preview"),r=c.getBoundingClientRect();
             let step=0;
             globalThis.__a8InputStream=setInterval(()=>{
-              c.dispatchEvent(new PointerEvent("pointermove",{bubbles:true,clientX:r.left+r.width*.5+25+(step++%2?3:-3),clientY:r.top+r.height*.5+10}));
+              c.dispatchEvent(new PointerEvent("pointermove",{bubbles:true,pointerId:1,clientX:r.left+r.width*.5+25+(step++%2?3:-3),clientY:r.top+r.height*.5+10}));
             },25);
           });
           await gallery.waitForFunction(old=>{
@@ -992,11 +994,34 @@ try{
             return Number(c.dataset.previewFrame||0)>Number(old||0)&&Number(c.dataset.renderEpoch)<Number(c.dataset.requestedEpoch)&&!c.dataset.recovery&&c.dataset.state!=="READY";
           },prior,{timeout:120000});
           previewMs=Number(await gpuCanvas.getAttribute("data-ms"));
+          assert.deepEqual(await viewportRect(),initialRect);
+          assert.equal(await gallery.locator("#gallery-detail").textContent(),initialDescription);
+          assert.match(await gallery.locator("#gallery-frame-status").textContent(),/макрогеометрия/);
+          assert.ok(await gallery.locator("#gallery-viewport").evaluate(el=>el.hasPointerCapture(1)));
+          const png=await gpuCanvas.screenshot();
+          const pixelStats=await gallery.evaluate(async bytes=>{
+            const bitmap=await createImageBitmap(new Blob([new Uint8Array(bytes)],{type:"image/png"}));
+            const c=document.createElement("canvas");c.width=bitmap.width;c.height=bitmap.height;
+            const ctx=c.getContext("2d");ctx.drawImage(bitmap,0,0);bitmap.close();
+            const p=ctx.getImageData(0,0,c.width,c.height).data;
+            let gray=0,amber=0,foreground=0;
+            for(let i=0;i<p.length;i+=4){
+              const [r,g,b]=p.subarray(i,i+3);
+              if(r===90&&g===101&&b===114)gray++;
+              if(r===212&&g===156&&b===79)amber++;
+              if(r!==18||g!==27||b!==40)foreground++;
+            }
+            return {gray,amber,foreground};
+          },Array.from(png));
+          assert.equal(pixelStats.gray,0);assert.equal(pixelStats.amber,0);assert.ok(pixelStats.foreground>100);
+          console.log("STUDIO_A8D_MACRO_PREVIEW_PASS",JSON.stringify(pixelStats));
         }finally{
           await gallery.evaluate(()=>{clearInterval(globalThis.__a8InputStream);delete globalThis.__a8InputStream;});await gallery.mouse.up();
         }
         await gallery.waitForFunction(()=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.renderEpoch===c.dataset.requestedEpoch;},{},{timeout:120000});
         const final=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));assert.equal(final.retried,final.initial);
+        assert.deepEqual(await viewportRect(),initialRect);
+        assert.equal(await gallery.locator("#gallery-detail").textContent(),initialDescription);
         const finalMs=Number(await gpuCanvas.getAttribute("data-ms"));
         assert.ok(Number.isFinite(previewMs)&&previewMs>=0&&Number.isFinite(finalMs)&&finalMs>=0);
         console.log("STUDIO_A8D_INTERACTIVE_REFINEMENT_PASS",JSON.stringify({...final,previewMs,finalMs}));
@@ -1008,7 +1033,9 @@ try{
         await gallery.waitForFunction(()=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.renderEpoch===c.dataset.requestedEpoch&&Math.abs(Number(c.dataset.zoom)-2.0736)<1e-8;},{},{timeout:120000});
         const close=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));
         assert.equal(close.retried,close.initial);assert.equal(close.remaining,0,JSON.stringify(close));
-        console.log("STUDIO_A8D_ZOOM207_PASS",JSON.stringify({raster:await gpuCanvas.getAttribute("data-raster"),ms:Number(await gpuCanvas.getAttribute("data-ms")),...close}));
+        const gpuMs=Number(await gpuCanvas.getAttribute("data-gpu-ms")),recoveryMs=Number(await gpuCanvas.getAttribute("data-recovery-ms")),ms=Number(await gpuCanvas.getAttribute("data-ms"));
+        assert.ok(gpuMs>0&&recoveryMs>0&&gpuMs+recoveryMs<=ms);
+        console.log("STUDIO_A8D_ZOOM207_PASS",JSON.stringify({raster:await gpuCanvas.getAttribute("data-raster"),ms,gpuMs,recoveryMs,...close}));
         await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
         console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
       }

@@ -996,7 +996,7 @@ export function analyticRasterSize(cssWidth,dpr=1,software=false){
   const width=Math.max(280,Math.min(software?420:840,4*Math.ceil(cssWidth*Math.min(dpr,2)/4)));
   return {width,height:width*3/4};
 }
-async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null,viewport=null,recover=null){
+async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData=null,displayBinding=2,roundingData=null,reliefData=null,viewport=null,recover=null,previewShader=null){
   const api=globalThis.navigator?.gpu;if(!api)throw Error("E_MARS_GPU_UNAVAILABLE");
   const adapter=await api.requestAdapter();if(!adapter)throw Error("E_MARS_GPU_ADAPTER");
   if(viewport&&reliefData){
@@ -1032,6 +1032,14 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
     // bind group or parallel hand-maintained declaration of shader bindings.
     stage="compute-pipeline";
     const compute=await device.createComputePipelineAsync({layout:"auto",compute:{module,entryPoint:"frame"}});
+    let previewCompute=null;
+    if(previewShader){
+      stage="preview-shader";
+      const pm=device.createShaderModule({code:previewShader}),pr=await pm.getCompilationInfo();
+      const pe=pr.messages.filter(m=>m.type==="error");
+      if(pe.length)throw Error(pe.map(m=>m.lineNum+": "+m.message).join("\n"));
+      previewCompute=await device.createComputePipelineAsync({layout:"auto",compute:{module:pm,entryPoint:"frame"}});
+    }
     stage="display-pipeline";
     const present=await device.createRenderPipelineAsync({layout:"auto",
       vertex:{module,entryPoint:"displayVertex"},fragment:{module,entryPoint:"displayFragment",targets:[{format}]},primitive:{topology:"triangle-list"}});
@@ -1061,7 +1069,10 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
         }
         modelInput=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries});
       }
-      return {modelInput,input:device.createBindGroup({layout:compute.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}]}),
+      const cameraEntries=[{binding:0,resource:{buffer:uniform}},{binding:1,resource:view}];
+      const previewModel=previewCompute?device.createBindGroup({layout:previewCompute.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:modelBuffer}}]}):null;
+      const previewInput=previewCompute?device.createBindGroup({layout:previewCompute.getBindGroupLayout(1),entries:cameraEntries}):null;
+      return {modelInput,previewModel,previewInput,input:device.createBindGroup({layout:compute.getBindGroupLayout(1),entries:cameraEntries}),
         display:device.createBindGroup({layout:present.getBindGroupLayout(0),entries:[{binding:displayBinding,resource:view}]})};
     });
     if(closed||lost)throw Error("E_MARS_GPU_LOST");
@@ -1070,7 +1081,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
       dispose,async render(camera){
         if(closed||lost)throw Error(gpuError("E_MARS_GPU_LOST"));
         if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
-        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null,recoveryMs=null;
+        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null,recoveryMs=null,gpuMs=null;
         const preview=Boolean(recover&&camera.preview),cancelled=()=>closed||lost||Boolean(camera.cancelled?.());
         const reportStage=name=>{stage=name;viewport?.onStage?.(name);};
         try{
@@ -1094,8 +1105,17 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
               }
               if(cancelled())return;
               encoder=device.createCommandEncoder();
+            }else if(preview&&previewCompute){
+              // Full native raster of the analytic macrogeometry; relief is
+              // deliberately omitted for the entire labelled preview.
+              device.queue.writeBuffer(uniform,0,params);
+              encoder=device.createCommandEncoder();
+              const pass=encoder.beginComputePass();pass.setPipeline(previewCompute);
+              pass.setBindGroup(0,resources.previewModel);pass.setBindGroup(1,resources.previewInput);
+              pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
             }else encoder=encode(preview?4:1,0,height);
             if(recover&&!preview){
+              gpuMs=performance.now()-start;
               reportStage("relief-readback");
               encoder.copyTextureToBuffer({texture},{buffer:readback,bytesPerRow:rowBytes},{width,height});
               device.queue.submit([encoder.finish()]);
@@ -1119,7 +1139,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
           if(cancelled())return {cancelled:true};
-          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery,recoveryMs,preview};
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery,recoveryMs,gpuMs,preview};
         }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
         finally{busy=false;if(!lost)stage="idle"}
       }};
@@ -1435,15 +1455,22 @@ function reliefHash(x,y,z,seed){
 }
 function reliefNoise(p,seed){
   seatNeed(p.every(v=>Number.isFinite(v)&&Math.abs(v)<=163840),"E_ANALYTIC_RELIEF");
-  const cell=p.map(Math.floor),t=p.map((v,i)=>v-cell[i]),u=t.map(v=>v*v*(3-2*v)),du=t.map(v=>6*v*(1-v));
-  let value=0;const gradient=[0,0,0];
+  // Keep the original accumulation order, avoiding per-corner arrays.
+  const x=Math.floor(p[0]),y=Math.floor(p[1]),z=Math.floor(p[2]);
+  const tx=p[0]-x,ty=p[1]-y,tz=p[2]-z;
+  const ux=tx*tx*(3-2*tx),uy=ty*ty*(3-2*ty),uz=tz*tz*(3-2*tz);
+  const dx=6*tx*(1-tx),dy=6*ty*(1-ty),dz=6*tz*(1-tz);
+  let value=0,gx=0,gy=0,gz=0;
   for(let k=0;k<8;k++){
-    const bits=[k&1,(k>>1)&1,(k>>2)&1],w=bits.map((v,i)=>v?u[i]:1-u[i]);
-    const a=2*(reliefHash(...cell.map((v,i)=>v+bits[i]),seed)>>>8)/16777215-1;
-    value+=a*w[0]*w[1]*w[2];
-    for(let i=0;i<3;i++)gradient[i]+=a*(bits[i]?du[i]:-du[i])*w[(i+1)%3]*w[(i+2)%3];
+    const bx=k&1,by=(k>>1)&1,bz=(k>>2)&1;
+    const wx=bx?ux:1-ux,wy=by?uy:1-uy,wz=bz?uz:1-uz;
+    const a=2*(reliefHash(x+bx,y+by,z+bz,seed)>>>8)/16777215-1;
+    value+=a*wx*wy*wz;
+    gx+=a*(bx?dx:-dx)*wy*wz;
+    gy+=a*(by?dy:-dy)*wz*wx;
+    gz+=a*(bz?dz:-dz)*wx*wy;
   }
-  return {value,gradient};
+  return {value,gradient:[gx,gy,gz]};
 }
 function reliefDisplacement(q,h,cull=null,metrics=null){
   let value=0,a=h.amplitude,f=h.frequency/h.unit;const gradient=[0,0,0];
@@ -1516,6 +1543,18 @@ function reliefGeometry(x){
   return {geometry:[...p.center,kind,...half,clip,ratio,sn,cs,0],
     rounding:[r,mask,offset,width,...normal,1],relief:h};
 }
+// For a single active constraint the simplex projection has weight 1,
+// hence tau=-w. Keep a strict margin from the floating-point boundary.
+function reliefTau(shifted,w){
+  if(shifted.filter(v=>v>=-w-1e-12).length===1)return -w;
+  const sorted=shifted.slice().sort((a,b)=>b-a);let sum=0,tau=0;
+  for(let i=0;i<sorted.length;i++){
+    const next=sum+sorted[i],v=(next-w)/(i+1);
+    if(sorted[i]<=v)break;
+    sum=next;tau=v;
+  }
+  return tau;
+}
 function evaluateReliefGeometry(g,b,p,details=false,relief=null,cutoff=null,metrics=null){
   seatNeed(seatVector(p,x=>Number.isFinite(x)&&Math.abs(x)<=512),"E_ANALYTIC_RELIEF");
   const q=p.map((v,i)=>v-g[i]),h=[g[4],g[5],g[6]],kind=g[3];
@@ -1542,13 +1581,7 @@ function evaluateReliefGeometry(g,b,p,details=false,relief=null,cutoff=null,metr
   const first=gs[indices[0]],baseGradient=first&&indices.every(i=>gs[i]&&gs[i].every((v,j)=>v===first[j]))?first:null;
   let value=f0,gradient=baseGradient;
   if(r>0&&m>0){
-    const shifted=fs.map(v=>v-f0),sorted=shifted.slice().sort((a,b)=>b-a);
-    let sum=0,tau=0;
-    for(let i=0;i<sorted.length;i++){
-      const next=sum+sorted[i],threshold=(next-r)/(i+1);
-      if(sorted[i]<=threshold)break;
-      sum=next;tau=threshold;
-    }
+    const shifted=fs.map(v=>v-f0),tau=reliefTau(shifted,r);
     const weights=shifted.map(v=>Math.max(0,(v-tau)/r));
     let delta=0,squares=0,good=true;
     const gr=[0,0,0];
@@ -2013,13 +2046,8 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
       try{return evaluateReliefGeometry(g,r,at(t),true,relief,adaptive?cutoff:null,metrics);}catch{return null;}
     }
     function threshold(f,w){
-      const max=Math.max(...f),sorted=f.map(x=>x-max).sort((a,b)=>b-a);let sum=0,tau=0;
-      for(let i=0;i<sorted.length;i++){
-        const next=sum+sorted[i],v=(next-w)/(i+1);
-        if(sorted[i]<=v)break;
-        sum=next;tau=v;
-      }
-      return max+tau;
+      const max=Math.max(...f);
+      return max+reliefTau(f.map(x=>x-max),w);
     }
     function derivative(a,z,A,Z,M,direction=dir,signedMaskSlope=maskSlope){
       const h=(z-a)/2,rad=L0*h+guard;
@@ -2308,6 +2336,16 @@ fn rgb(a:Part,p:vec3f,n:vec3f)->vec3f{
 export const analyticMotifPacketShader=withMotifShader(analyticPacketShader);
 export const analyticMotifRayShader=withMotifShader(analyticRayShader);
 export const analyticMotifFrameShader=withMotifShader(analyticFrameShader);
+export function analyticNavigationShader(code){
+  const rules=[
+    ["const rayEps:f32=0.00015;","const rayEps:f32=0.0;"],
+    ["if(s.amb!=0u||s.hi-s.lo<=rayEps||s.lo<=rayEps||\n    s.tie!=0u||length(s.nlo)<0.5||s.lo>2048.0){\n    v.amb=1u;return v;\n  }","if(s.hi<=s.lo||s.lo<=0.0||length(s.nlo)<0.5||s.lo>2048.0){return v;}"],
+    ["if(c.amb!=0u||c.tie!=0u){return rayStatus(2);}","// Macro preview chooses the first regular interval in stable packet order."],
+    ["if(inner.amb!=0u){v.amb=1u;return v;}","// A zero-width tangency does not subtract a positive interval."]
+  ];
+  for(const [from,to] of rules){seatNeed(code.split(from).length===2,"E_ANALYTIC_NAVIGATION_SHADER");code=code.replace(from,to);}
+  return code;
+}
 // A8-B3b.1 numerical WGSL diagnostic. No production gallery path yet.
 export const roundedAnalyticRayShader=analyticPacketShader.slice(0,analyticPacketShader.indexOf("@compute"))+`
 @group(0) @binding(4) var<storage,read> roundingParts:array<RrData>;
@@ -2324,7 +2362,9 @@ fn rrMax(f:array<f32,6>,n:u32)->f32{
 }
 fn rrTau(f:array<f32,6>,n:u32,w:f32)->f32{
   var v=f;let m=rrMax(f,n);
-  for(var i=0u;i<n;i++){v[i]-=m;}
+  var eligibleCount=0u;
+  for(var i=0u;i<n;i++){v[i]-=m;if(v[i]>=-w-0.000001){eligibleCount++;}}
+  if(eligibleCount==1u){return m-w;}
   for(var i=1u;i<n;i++){
     let x=v[i];var j=i;
     loop{if(j==0u){break;}if(v[j-1u]>=x){break;}v[j]=v[j-1u];j--;}
@@ -2696,8 +2736,6 @@ export function reliefInteractiveShader(code){
   let q=min(vec2f(p)+vec2f(f32(stride-1u)*0.5),vec2f(size-vec2u(1)));
   let o=camera.origin.xyz+q.x*camera.stepX.xyz+q.y*camera.stepY.xyz;`)
     .replace(after,`let status=select(select(64.0/255.0,1.0,v.summary.x==1.0),0.0,v.summary.x==2.0);
-  // Neutral placeholder only in the explicitly labelled coarse preview.
-  if(stride>1u&&status==0.0){color=vec3f(90,101,114);}
   for(var y=0u;y<stride;y++){for(var x=0u;x<stride;x++){
     let dst=p+vec2u(x,y);
     if(all(dst<size)){textureStore(frameImage,vec2i(dst),vec4f(color/255.0,status));}
@@ -2835,7 +2873,7 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=nul
   const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
-  return createGalleryGpu(canvas,hasRelief?reliefInteractiveShader(reliefRecoveryShader(shader)):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params,cancelled)=>refineReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,{cancelled}):null);
+  return createGalleryGpu(canvas,hasRelief?reliefInteractiveShader(reliefRecoveryShader(shader)):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params,cancelled)=>refineReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,{cancelled}):null,hasRelief?analyticNavigationShader(motif?analyticMotifFrameShader:analyticFrameShader):null);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.
