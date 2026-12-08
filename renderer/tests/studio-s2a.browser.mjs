@@ -1008,7 +1008,9 @@ try{
         await gallery.waitForFunction(()=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.renderEpoch===c.dataset.requestedEpoch&&Math.abs(Number(c.dataset.zoom)-2.0736)<1e-8;},{},{timeout:120000});
         const close=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));
         assert.equal(close.retried,close.initial);assert.equal(close.remaining,0,JSON.stringify(close));
-        console.log("STUDIO_A8D_ZOOM207_PASS",JSON.stringify({raster:await gpuCanvas.getAttribute("data-raster"),ms:Number(await gpuCanvas.getAttribute("data-ms")),...close}));
+        const gpuMs=Number(await gpuCanvas.getAttribute("data-gpu-ms")),recoveryMs=Number(await gpuCanvas.getAttribute("data-recovery-ms")),ms=Number(await gpuCanvas.getAttribute("data-ms"));
+        assert.ok(gpuMs>0&&recoveryMs>0&&gpuMs+recoveryMs<=ms);
+        console.log("STUDIO_A8D_ZOOM207_PASS",JSON.stringify({raster:await gpuCanvas.getAttribute("data-raster"),ms,gpuMs,recoveryMs,...close}));
         await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
         console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
       }

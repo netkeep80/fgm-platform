@@ -1070,7 +1070,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
       dispose,async render(camera){
         if(closed||lost)throw Error(gpuError("E_MARS_GPU_LOST"));
         if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
-        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null,recoveryMs=null;
+        const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null,recoveryMs=null,gpuMs=null;
         const preview=Boolean(recover&&camera.preview),cancelled=()=>closed||lost||Boolean(camera.cancelled?.());
         const reportStage=name=>{stage=name;viewport?.onStage?.(name);};
         try{
@@ -1096,6 +1096,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
               encoder=device.createCommandEncoder();
             }else encoder=encode(preview?4:1,0,height);
             if(recover&&!preview){
+              gpuMs=performance.now()-start;
               reportStage("relief-readback");
               encoder.copyTextureToBuffer({texture},{buffer:readback,bytesPerRow:rowBytes},{width,height});
               device.queue.submit([encoder.finish()]);
@@ -1119,7 +1120,7 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
           if(cancelled())return {cancelled:true};
-          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery,recoveryMs,preview};
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery,recoveryMs,gpuMs,preview};
         }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
         finally{busy=false;if(!lost)stage="idle"}
       }};
@@ -1435,15 +1436,22 @@ function reliefHash(x,y,z,seed){
 }
 function reliefNoise(p,seed){
   seatNeed(p.every(v=>Number.isFinite(v)&&Math.abs(v)<=163840),"E_ANALYTIC_RELIEF");
-  const cell=p.map(Math.floor),t=p.map((v,i)=>v-cell[i]),u=t.map(v=>v*v*(3-2*v)),du=t.map(v=>6*v*(1-v));
-  let value=0;const gradient=[0,0,0];
+  // Keep the original accumulation order, avoiding per-corner arrays.
+  const x=Math.floor(p[0]),y=Math.floor(p[1]),z=Math.floor(p[2]);
+  const tx=p[0]-x,ty=p[1]-y,tz=p[2]-z;
+  const ux=tx*tx*(3-2*tx),uy=ty*ty*(3-2*ty),uz=tz*tz*(3-2*tz);
+  const dx=6*tx*(1-tx),dy=6*ty*(1-ty),dz=6*tz*(1-tz);
+  let value=0,gx=0,gy=0,gz=0;
   for(let k=0;k<8;k++){
-    const bits=[k&1,(k>>1)&1,(k>>2)&1],w=bits.map((v,i)=>v?u[i]:1-u[i]);
-    const a=2*(reliefHash(...cell.map((v,i)=>v+bits[i]),seed)>>>8)/16777215-1;
-    value+=a*w[0]*w[1]*w[2];
-    for(let i=0;i<3;i++)gradient[i]+=a*(bits[i]?du[i]:-du[i])*w[(i+1)%3]*w[(i+2)%3];
+    const bx=k&1,by=(k>>1)&1,bz=(k>>2)&1;
+    const wx=bx?ux:1-ux,wy=by?uy:1-uy,wz=bz?uz:1-uz;
+    const a=2*(reliefHash(x+bx,y+by,z+bz,seed)>>>8)/16777215-1;
+    value+=a*wx*wy*wz;
+    gx+=a*(bx?dx:-dx)*wy*wz;
+    gy+=a*(by?dy:-dy)*wz*wx;
+    gz+=a*(bz?dz:-dz)*wx*wy;
   }
-  return {value,gradient};
+  return {value,gradient:[gx,gy,gz]};
 }
 function reliefDisplacement(q,h,cull=null,metrics=null){
   let value=0,a=h.amplitude,f=h.frequency/h.unit;const gradient=[0,0,0];
@@ -1516,6 +1524,18 @@ function reliefGeometry(x){
   return {geometry:[...p.center,kind,...half,clip,ratio,sn,cs,0],
     rounding:[r,mask,offset,width,...normal,1],relief:h};
 }
+// For a single active constraint the simplex projection has weight 1,
+// hence tau=-w. Keep a strict margin from the floating-point boundary.
+function reliefTau(shifted,w){
+  if(shifted.filter(v=>v>=-w-1e-12).length===1)return -w;
+  const sorted=shifted.slice().sort((a,b)=>b-a);let sum=0,tau=0;
+  for(let i=0;i<sorted.length;i++){
+    const next=sum+sorted[i],v=(next-w)/(i+1);
+    if(sorted[i]<=v)break;
+    sum=next;tau=v;
+  }
+  return tau;
+}
 function evaluateReliefGeometry(g,b,p,details=false,relief=null,cutoff=null,metrics=null){
   seatNeed(seatVector(p,x=>Number.isFinite(x)&&Math.abs(x)<=512),"E_ANALYTIC_RELIEF");
   const q=p.map((v,i)=>v-g[i]),h=[g[4],g[5],g[6]],kind=g[3];
@@ -1542,13 +1562,7 @@ function evaluateReliefGeometry(g,b,p,details=false,relief=null,cutoff=null,metr
   const first=gs[indices[0]],baseGradient=first&&indices.every(i=>gs[i]&&gs[i].every((v,j)=>v===first[j]))?first:null;
   let value=f0,gradient=baseGradient;
   if(r>0&&m>0){
-    const shifted=fs.map(v=>v-f0),sorted=shifted.slice().sort((a,b)=>b-a);
-    let sum=0,tau=0;
-    for(let i=0;i<sorted.length;i++){
-      const next=sum+sorted[i],threshold=(next-r)/(i+1);
-      if(sorted[i]<=threshold)break;
-      sum=next;tau=threshold;
-    }
+    const shifted=fs.map(v=>v-f0),tau=reliefTau(shifted,r);
     const weights=shifted.map(v=>Math.max(0,(v-tau)/r));
     let delta=0,squares=0,good=true;
     const gr=[0,0,0];
@@ -2013,13 +2027,8 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
       try{return evaluateReliefGeometry(g,r,at(t),true,relief,adaptive?cutoff:null,metrics);}catch{return null;}
     }
     function threshold(f,w){
-      const max=Math.max(...f),sorted=f.map(x=>x-max).sort((a,b)=>b-a);let sum=0,tau=0;
-      for(let i=0;i<sorted.length;i++){
-        const next=sum+sorted[i],v=(next-w)/(i+1);
-        if(sorted[i]<=v)break;
-        sum=next;tau=v;
-      }
-      return max+tau;
+      const max=Math.max(...f);
+      return max+reliefTau(f.map(x=>x-max),w);
     }
     function derivative(a,z,A,Z,M,direction=dir,signedMaskSlope=maskSlope){
       const h=(z-a)/2,rad=L0*h+guard;
@@ -2324,7 +2333,9 @@ fn rrMax(f:array<f32,6>,n:u32)->f32{
 }
 fn rrTau(f:array<f32,6>,n:u32,w:f32)->f32{
   var v=f;let m=rrMax(f,n);
-  for(var i=0u;i<n;i++){v[i]-=m;}
+  var active=0u;
+  for(var i=0u;i<n;i++){v[i]-=m;if(v[i]>=-w-0.000001){active++;}}
+  if(active==1u){return m-w;}
   for(var i=1u;i<n;i++){
     let x=v[i];var j=i;
     loop{if(j==0u){break;}if(v[j-1u]>=x){break;}v[j]=v[j-1u];j--;}
