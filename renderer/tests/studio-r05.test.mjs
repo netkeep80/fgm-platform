@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1363,4 +1363,20 @@ test("A8-D actual relief bundle: 48 views of the same field on float32 camera ra
     }
   assert.equal(checked,147456);
   console.log("STUDIO_A8D_CPU_MULTIVIEW_PASS",JSON.stringify({checked,views:48,unknown:0}));
+});
+
+test("A8-D cooperative refinement exhausts the actual unresolved set, cancels and matches bounded recovery",async()=>{
+  const geometry={ids:["neutral"],data:new Float32Array(48)};
+  geometry.data.set([0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,140,140,140,0]);
+  const words=new Uint32Array(12),f=new Float32Array(words.buffer);f.set([0,0,0,1,3,0,.25]);words[7]=4;words.set([1,2,3,4],8);
+  const packet={rounded:{geometry,rounding:new Float32Array([0,0,0,1,0,0,0,1])},reliefData:words};
+  const width=100,height=100,rowBytes=400,params=new Float32Array([3,3,0,0,0,0,0,0,0,0,0,0,-1,0,0,0]);
+  const pixels=new Uint8Array(rowBytes*height),original=pixels.slice(),limited=pixels.slice();
+  assert.equal(recoverReliefPixels(packet,limited,rowBytes,width,height,params).remaining,1808);
+  let yields=0,tick=0;
+  const counts=await refineReliefPixels(packet,pixels,rowBytes,width,height,params,{clock:()=>tick++,sliceMs:64,yieldTask:async()=>{yields++;}});
+  assert.equal(counts.retried,10000);assert.equal(counts.resolved,10000);assert.equal(counts.remaining,0);assert.ok(yields>0);
+  assert.ok(pixels.every((v,i)=>v===[18,27,40,64][i%4]));
+  tick=0;yields=0;const cancelled=await refineReliefPixels(packet,original,rowBytes,width,height,params,{clock:()=>tick++,sliceMs:64,yieldTask:async()=>{yields++;},cancelled:()=>yields>=2});
+  assert.equal(cancelled,null);assert.ok(original.some((v,i)=>i%4===3&&v===0));assert.equal(yields,2);
 });

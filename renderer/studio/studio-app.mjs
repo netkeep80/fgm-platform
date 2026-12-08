@@ -2689,7 +2689,9 @@ u6Node("project-apply").addEventListener("click",()=>{
   const status=$("gallery-status"),rev=$("gallery-revision"),files=$("gallery-directory");
   let entry=null,fit=null,image=null,comparison=null,model=null,folder=null,controller=null,worker=null,epoch=0;
   let yaw=Math.PI/4,pitch=Math.asin(1/Math.sqrt(3)),zoom=1,pan=[0,0,0],drag=null,mode="3d",queued=false,frameEpoch=0;
-  let gpu=null,gpuBusy=false,gpuGeneration=0,gpuFailure="";
+  let gpu=null,gpuBusy=false,gpuGeneration=0,gpuFailure="",previewPending=false,idleTimer=null;
+  const reliefMode=()=>Boolean(entry?.admitted?.packet?.reliefData)&&gpuMode()&&autoGpu();
+  function clearIdle(){if(idleTimer!==null){clearTimeout(idleTimer);idleTimer=null;}}
   const backend=$("gallery-backend"),renderInfo=$("gallery-render-info");
   const autoGpu=()=>backend.value==="auto"&&!gpuFailure;
   const gpuMode=()=>mode==="micro"||(entry?.research&&mode==="3d");
@@ -2745,7 +2747,7 @@ u6Node("project-apply").addEventListener("click",()=>{
     return (p.rounded?"Скруглённая геометрия · Геометрический микрорельеф (гипотеза) · ":p.geometry?"Скруглённая геометрия · ":"")+(researchGeometry().stride===112?"Процедурная окраска":"Автономная окраска");
   }
   function showCpu(){gpuCanvas.hidden=true;canvas.hidden=false}
-  function stopGpu(){gpuGeneration++;gpu?.dispose();gpu=null;showCpu()}
+  function stopGpu(){clearIdle();previewPending=false;gpuGeneration++;gpu?.dispose();gpu=null;showCpu()}
   function queueDraw(){if(!queued){queued=true;requestAnimationFrame(draw)}}
   function gpuFallback(reason){
     gpuFailure=reason;stopGpu();gpuCanvas.removeAttribute("aria-busy");gpuCanvas.dataset.state="ERROR";
@@ -2775,16 +2777,18 @@ u6Node("project-apply").addEventListener("click",()=>{
         gpu=created;
       }
       if(cancelled())return;
-      const result=await gpu.render({yaw,pitch,zoom,pan});
-      if(cancelled())return;
+      const result=await gpu.render({yaw,pitch,zoom,pan,preview:previewPending,cancelled});
+      if(cancelled()||result.cancelled)return;
       gpuCanvas.hidden=false;canvas.hidden=true;
-      gpuCanvas.dataset.state="READY";gpuCanvas.dataset.stage="ready";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode=mode;gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.revision=entry.prototype.revision;
+      gpuCanvas.dataset.state=result.preview?"PREVIEW":"READY";gpuCanvas.dataset.stage=result.preview?"preview":"ready";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode=mode;gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.revision=entry.prototype.revision;
       if(research)delete gpuCanvas.dataset.detail;else gpuCanvas.dataset.detail=String(result.levels);
       gpuCanvas.dataset.zoom=String(zoom);gpuCanvas.dataset.uniformBytes=String(result.uniformBytes);
-      gpuCanvas.dataset.ms=String(result.ms);if(result.recovery)gpuCanvas.dataset.recovery=JSON.stringify(result.recovery);else delete gpuCanvas.dataset.recovery;gpuCanvas.dataset.raster=result.width+"×"+result.height;gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
+      gpuCanvas.dataset.ms=String(result.ms);if(result.recovery)gpuCanvas.dataset.recovery=JSON.stringify(result.recovery);else delete gpuCanvas.dataset.recovery;gpuCanvas.dataset.raster=result.width+"×"+result.height;
+      if(result.preview)gpuCanvas.dataset.previewFrame=String(Number(gpuCanvas.dataset.previewFrame||0)+1);
+      else gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
       $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";$("gallery-comparison-labels").hidden=true;
       const adapter=gpu.adapter;
-      detail.textContent=note+(result.recovery?" Повторная трассировка CPU: "+result.recovery.resolved+"; субпиксельных оценок: "+result.recovery.sampled+"; сглаженных граничных пикселей: "+result.recovery.edgeSampled+"; неразрешённых пикселей: "+result.recovery.remaining+".":"")+" Янтарный цвет — неопределённость."+(research?" Цвет непросмотренных поверхностей определяется профилем.":"");
+      detail.textContent=note+(result.preview?" Предварительный кадр; серые области ещё не вычислены.":result.recovery?" Повторная трассировка CPU: "+result.recovery.resolved+"; субпиксельных оценок: "+result.recovery.sampled+"; сглаженных граничных пикселей: "+result.recovery.edgeSampled+"; неразрешённых пикселей: "+result.recovery.remaining+".":"")+(result.preview?"":" Янтарный цвет — неопределённость.")+(research?" Цвет непросмотренных поверхностей определяется профилем.":"");
       renderInfo.textContent="WebGPU · "+(adapter.fallback?"программный адаптер":(adapter.vendor||"адаптер"))+
         (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.width+"×"+result.height+" · "+result.ms.toFixed(1)+" мс";
       if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",raster:[result.width,result.height],recovery:result.recovery,recovery_ms:result.recoveryMs,frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
@@ -2835,7 +2839,10 @@ u6Node("project-apply").addEventListener("click",()=>{
     canvas.dataset.frame=String(Number(canvas.dataset.frame||0)+1);
     $("gallery-comparison-labels").hidden=mode!=="compare";
   }
-  function schedule(){frameEpoch++;queueDraw()}
+  function schedule(interactive=false){
+    clearIdle();previewPending=Boolean(interactive&&reliefMode());frameEpoch++;queueDraw();
+    if(previewPending){const settle=()=>{idleTimer=null;if(drag){idleTimer=setTimeout(settle,180);return;}previewPending=false;frameEpoch++;queueDraw();};idleTimer=setTimeout(settle,180);}
+  }
   function resetView(){yaw=Math.PI/4;pitch=Math.asin(1/Math.sqrt(3));zoom=1;pan=[0,0,0];mode="3d";schedule()}
   function neutral(){
     image=null;comparison=null;model=entry.research?entry.admitted?.text??null:null;
@@ -2930,10 +2937,10 @@ u6Node("project-apply").addEventListener("click",()=>{
     a.href=url;a.download=entry.prototype.revision+(entry.research?".fgm-bundle.json":".fgm.json");a.click();setTimeout(()=>URL.revokeObjectURL(url),500);
   });
   const point=e=>{const b=e.currentTarget.getBoundingClientRect();return [(e.clientX-b.left)/b.width,(e.clientY-b.top)/b.height]};
-  const scale=(f,at=[.5,.5])=>{
+  const scale=(f,at=[.5,.5],interactive=false)=>{
     if(!fit)return;
     const next=Math.max(.3,Math.min(100,zoom*f));pan=galleryPan(fit,yaw,pitch,zoom,next,pan,at,at);
-    zoom=next;if(mode!=="micro")mode="3d";schedule();
+    zoom=next;if(mode!=="micro")mode="3d";schedule(interactive);
   };
   $("gallery-minus").addEventListener("click",()=>scale(.8));$("gallery-plus").addEventListener("click",()=>scale(1.25));
   $("gallery-1x").addEventListener("click",()=>scale(1/zoom));
@@ -2944,10 +2951,10 @@ u6Node("project-apply").addEventListener("click",()=>{
   target.addEventListener("pointermove",e=>{if(!drag)return;
     if(drag.pan)pan=galleryPan(fit,yaw,pitch,zoom,zoom,pan,drag.point,point(e));
     else{yaw+=(e.clientX-drag.x)*.012;pitch=Math.max(-1.5,Math.min(1.5,pitch+(e.clientY-drag.y)*.012))}
-    drag={...drag,x:e.clientX,y:e.clientY,point:point(e)};schedule();
+    drag={...drag,x:e.clientX,y:e.clientY,point:point(e)};schedule(true);
   });
   for(const event of ["pointerup","pointercancel","lostpointercapture"])target.addEventListener(event,()=>{drag=null});
-  target.addEventListener("wheel",e=>{e.preventDefault();scale(e.deltaY>0?1/1.2:1.2,point(e))},{passive:false});
+  target.addEventListener("wheel",e=>{e.preventDefault();scale(e.deltaY>0?1/1.2:1.2,point(e),true)},{passive:false});
   }
   window.addEventListener("resize",()=>{if(entry?.admitted?.packet?.reliefData&&gpuMode()&&autoGpu()&&!$("model-gallery").hidden){stopGpu();schedule();}});
   window.addEventListener("hashchange",route);route();
