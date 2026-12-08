@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels, prepareReliefParallelTracer } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels, prepareReliefParallelTracer, sha256 } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1407,4 +1407,95 @@ test("A8-D parallel CPU tracer preserves complete ray records and snapshots inpu
   assert.deepEqual(trace(o),before);
   assert.deepEqual(prepareReliefParallelTracer(packet,d)(o),{status:"UNRESOLVED"});
   console.log("STUDIO_A8D_CPU_PARALLEL_PASS",JSON.stringify({checked,snapshot:true}));
+});
+
+
+test("A8-D исследование: полная и усечённая геометрия на одинаковой ортографической сетке",async()=>{
+  const admitted=await admitAnalyticBundle(await buildReliefSeatBundle()),packet=admitted.packet;
+  const {shapes}=analyticPacketFit(packet),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  for(const g of shapes)for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],g.center[i]-g.half[i]);hi[i]=Math.max(hi[i],g.center[i]+g.half[i]);}
+  const extent=Math.hypot(...lo.map((x,i)=>hi[i]-x)),focus=lo.map((x,i)=>(x+hi[i])/2);
+  const pkg=JSON.parse(JSON.parse(admitted.text).package),resources=JSON.parse(admitted.text).resources;
+  const scales=pkg.model.contributions.map(c=>{
+    const v=JSON.parse(resources[pkg.model.volumes[c.field.program.nodes[0].source].sha256]).relief;
+    const tail=k=>v.amplitude*v.decay**k/(1-v.decay);
+    const slope=k=>3*Math.sqrt(3)*v.amplitude*v.frequency/v.unit*(2*v.decay)**k/(1-2*v.decay);
+    return {id:c.id,unit:v.unit,amplitude:v.amplitude,frequency:v.frequency,decay:v.decay,
+      tail4:tail(4),tail6:tail(6),slope4:slope(4),slope6:slope(6),
+      fieldTailPixels100:tail(4)/(extent/(630*.82*100))};
+  });
+  const prefixes=Array.from({length:5},(_,k)=>{
+    const words=packet.reliefData.slice();
+    for(let i=0;i<words.length;i+=12){words[i+7]=k;words.fill(0,i+8+k,i+12);}
+    return {...packet,reliefData:words};
+  });
+  const linear=v=>{const x=v/255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4};
+  const W=840,H=630,views=[];
+  // All prefixes use the SAME full-field camera and model-coordinate rays.
+  // Temporary packets are research controls, never admitted/exported models.
+  for(const yaw of [Math.PI/4,-Math.PI/2])for(const zoom of [1,4,10,100]){
+    const pitch=Math.asin(1/Math.sqrt(3)),pan=[12.125,11.875,9.25].map((x,i)=>x-focus[i]);
+    const cam=surfaceCamera({shapes},yaw,pitch,zoom,W,H,pan),d=cam(0,0).d;
+    const traces=prefixes.map(p=>prepareReliefParallelTracer(p,d)),full=traces[4];
+    const sample=(trace,x,y)=>trace(cam(x,y).o);
+    const scout=[];
+    for(let j=0;j<7;j++)for(let i=0;i<9;i++){
+      const x=Math.round((i+.5)*W/9),y=Math.round((j+.5)*H/7);
+      scout.push({x,y,status:sample(full,x,y).status});
+    }
+    const hits=scout.filter(v=>v.status==="HIT").sort((a,b)=>(a.x-W/2)**2+(a.y-H/2)**2-((b.x-W/2)**2+(b.y-H/2)**2));
+    const pixels=new Map(),add=(x,y)=>pixels.set(x+","+y,{x,y});
+    if(hits.length){add(hits[0].x,hits[0].y);const last=hits[hits.length-1];add(last.x,last.y);}
+    // Find a genuine projected hit/miss boundary when the view contains one.
+    let boundary=null;
+    for(let j=0;j<7&&!boundary;j++)for(let i=0;i<9&&!boundary;i++){
+      const a=scout[j*9+i];
+      for(const b of [i<8?scout[j*9+i+1]:null,j<6?scout[(j+1)*9+i]:null]){
+        if(b&&[a.status,b.status].includes("HIT")&&[a.status,b.status].includes("MISS")){boundary=[a,b];break;}
+      }
+    }
+    if(boundary){
+      let [a,b]=boundary;
+      for(let k=0;k<12;k++){
+        const x=(a.x+b.x)/2,y=(a.y+b.y)/2,status=sample(full,x,y).status;
+        if(status==="UNRESOLVED"){a={...a,x,y};break;}
+        if(status===a.status)a={x,y,status};else b={x,y,status};
+      }
+      add(Math.round((a.x+b.x)/2),Math.round((a.y+b.y)/2));
+    }
+    if(!pixels.size)add(Math.floor(W/2),Math.floor(H/2));
+    function integrate(trace,x,y,n){
+      const v=[0,0,0,0];let unknown=0;
+      for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+        const ray=sample(trace,x+(i+.5)/n-.5,y+(j+.5)/n-.5);
+        if(ray.status==="UNRESOLVED"){unknown++;continue;}
+        if(ray.status==="HIT"){
+          v[0]++;const rgb=reliefPreviewRGB(ray.rgb,ray.n,ray.inferred);
+          for(let c=0;c<3;c++)v[c+1]+=linear(rgb[c]);
+        }
+      }
+      return {v:v.map(x=>x/(n*n)),unknown:unknown/(n*n)};
+    }
+    const summaries=Array.from({length:5},(_,k)=>({k,alpha:0,rgb:0,unknown:0,alphaWorst:0,rgbWorst:0}));
+    let convergenceAlpha=0,convergenceRGB=0,convergenceUnknown=0;
+    for(const {x,y} of pixels.values()){
+      const fine=integrate(full,x,y,8),coarse=integrate(full,x,y,4);
+      const error=(a,b)=>({alpha:Math.abs(a.v[0]-b.v[0]),rgb:Math.max(...a.v.slice(1).map((v,i)=>Math.abs(v-b.v[i+1]))),unknown:a.unknown+b.unknown});
+      const c=error(coarse,fine);
+      convergenceAlpha=Math.max(convergenceAlpha,c.alpha);convergenceRGB=Math.max(convergenceRGB,c.rgb);convergenceUnknown=Math.max(convergenceUnknown,c.unknown);
+      for(let k=0;k<=4;k++){
+        const v=k===4?coarse:integrate(traces[k],x,y,4),e=error(v,coarse),s=summaries[k];
+        s.alpha+=e.alpha;s.rgb+=e.rgb;s.unknown=Math.max(s.unknown,e.unknown);
+        s.alphaWorst=Math.max(s.alphaWorst,Math.min(1,e.alpha+e.unknown));
+        s.rgbWorst=Math.max(s.rgbWorst,Math.min(1,e.rgb+e.unknown));
+      }
+    }
+    for(const s of summaries){s.alpha/=pixels.size;s.rgb/=pixels.size;}
+    assert.equal(summaries[4].alpha,0);assert.equal(summaries[4].rgb,0);
+    views.push({yaw,zoom,pixelSize:extent/(H*.82*zoom),pixels:[...pixels.values()],boundary:Boolean(boundary),
+      convergenceAlpha,convergenceRGB,convergenceUnknown,prefixes:summaries});
+  }
+  assert.equal(views.length,8);assert.ok(views.some(v=>v.boundary));assert.ok(views.some(v=>v.zoom===100&&v.pixels.length>=2));
+  assert.equal(admitted.digest,await sha256(admitted.text));
+  console.log("STUDIO_A8D_SCALE_RESEARCH",JSON.stringify({digest:admitted.digest,extent,scales,views}));
 });
