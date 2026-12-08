@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels, prepareReliefParallelTracer } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1379,4 +1379,32 @@ test("A8-D cooperative refinement exhausts the actual unresolved set, cancels an
   assert.ok(pixels.every((v,i)=>v===[18,27,40,64][i%4]));
   tick=0;yields=0;const cancelled=await refineReliefPixels(packet,original,rowBytes,width,height,params,{clock:()=>tick++,sliceMs:64,yieldTask:async()=>{yields++;},cancelled:()=>yields>=2});
   assert.equal(cancelled,null);assert.ok(original.some((v,i)=>i%4===3&&v===0));assert.equal(yields,2);
+});
+
+
+test("A8-D parallel CPU tracer preserves complete ray records and snapshots inputs",()=>{
+  const geometry={ids:["neutral"],data:new Float32Array(48)};
+  geometry.data.set([0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,140,140,140,0]);
+  const words=new Uint32Array(12),f=new Float32Array(words.buffer);
+  f.set([.125,-.375,.5,1,3,.04,.25]);words[7]=4;words.set([320735348,2632329458,764881088,3320803997],8);
+  const packet={rounded:{geometry,rounding:new Float32Array([.125,0,0,1,0,0,0,1])},reliefData:words};
+  let checked=0;
+  for(const d of [[-1,0,0],[-1,-.7,-.3],[0,0,-2]]){
+    const trace=prepareReliefParallelTracer(packet,d);
+    for(let i=0;i<15;i++)for(let j=0;j<15;j++){
+      const o=d.map(v=>-v*3);o[1]+=(i-7+.17)*.21;o[2]+=(j-7+.31)*.21;
+      if(d[0]===0){o[0]=(i-7+.17)*.21;o[1]=(j-7+.31)*.21;o[2]=3;}
+      for(const budget of [32,256]){
+        const a={},b={};
+        assert.deepEqual(trace(o,{budget,metrics:a}),traceReliefAnalyticPacket(packet,o,d,{budget,metrics:b}));
+        assert.deepEqual(a,b);checked++;
+      }
+    }
+  }
+  const d=[-1,0,0],o=[3,.2,.3],trace=prepareReliefParallelTracer(packet,d),before=trace(o);
+  assert.equal(before.status,"HIT");
+  d[0]=1;geometry.data[0]=40;words[7]=5;packet.rounded.rounding[0]=.5;
+  assert.deepEqual(trace(o),before);
+  assert.deepEqual(prepareReliefParallelTracer(packet,d)(o),{status:"UNRESOLVED"});
+  console.log("STUDIO_A8D_CPU_PARALLEL_PASS",JSON.stringify({checked,snapshot:true}));
 });
