@@ -132,7 +132,17 @@ def unpack(data: bytes, output: Path, revision: str, *, repo: Path = PLATFORM) -
             "hashes": hashes, "archive_sha256": digest(data)}
 
 
-def check_ci_origin(artifact: dict, run: dict, jobs: dict, revision: str, run_id: int, attempt: int) -> str:
+def ci_artifact_attempt(artifact: dict, revision: str, attempt: int) -> int:
+    name = artifact.get("name")
+    match = re.fullmatch(r"platform-studio-" + re.escape(revision) + r"-([1-9][0-9]*)", name) if isinstance(name, str) else None
+    require(match is not None, "ARTIFACT")
+    origin = int(match.group(1))
+    require(1 <= origin <= attempt, "ARTIFACT")
+    return origin
+
+
+def check_ci_origin(artifact: dict, run: dict, jobs: dict, revision: str, run_id: int, attempt: int,
+                    *, origin_jobs: dict | None = None) -> str:
     require(type(run_id) is int and run_id > 0 and type(attempt) is int and attempt > 0, "RUN")
     require(run.get("id") == run_id and run.get("run_attempt") == attempt
             and run.get("path") == WORKFLOW and run.get("head_sha") == revision
@@ -140,8 +150,8 @@ def check_ci_origin(artifact: dict, run: dict, jobs: dict, revision: str, run_id
             and run.get("status") in ("in_progress", "completed")
             and run.get("conclusion") in (None, "success"), "RUN")
     check_repository(run.get("repository", {}))
-    require(artifact.get("name") == f"platform-studio-{revision}-{attempt}"
-            and artifact.get("expired") is False
+    origin = ci_artifact_attempt(artifact, revision, attempt)
+    require(artifact.get("expired") is False
             and artifact.get("workflow_run", {}).get("id") == run_id
             and artifact.get("workflow_run", {}).get("head_sha") == revision
             and artifact.get("workflow_run", {}).get("repository_id") == REPOSITORY_ID
@@ -157,6 +167,19 @@ def check_ci_origin(artifact: dict, run: dict, jobs: dict, revision: str, run_id
                 and selected[0].get("conclusion") == "success"
                 and selected[0].get("run_id") == run_id
                 and selected[0].get("head_sha") == revision, "JOBS")
+    if origin != attempt:
+        # A partial rerun may inherit the exact artifact ID from a successful
+        # producer in an earlier attempt. The latest required jobs must all
+        # pass above; independently authenticate that earlier producer.
+        require(isinstance(origin_jobs, dict), "ARTIFACT_ATTEMPT")
+        earlier = origin_jobs.get("jobs")
+        require(isinstance(earlier, list) and origin_jobs.get("total_count") == len(earlier)
+                and len(earlier) < 100 and all(isinstance(j, dict) for j in earlier), "ARTIFACT_ATTEMPT")
+        producer = [j for j in earlier if j.get("name") == "Local WASM, WebGPU and Chromium / ubuntu-24.04"]
+        require(len(producer) == 1 and producer[0].get("run_attempt") == origin
+                and producer[0].get("run_id") == run_id and producer[0].get("head_sha") == revision
+                and producer[0].get("status") == "completed" and producer[0].get("conclusion") == "success",
+                "ARTIFACT_ATTEMPT")
     return checksum.removeprefix("sha256:")
 
 
@@ -178,8 +201,17 @@ def wait_pages_artifact(artifact_id: int, run_id: int, attempt: int, revision: s
         data = query(f"actions/runs/{run_id}/artifacts?per_page=100")
         artifacts = data.get("artifacts")
         require(isinstance(artifacts, list) and type(data.get("total_count")) is int
-                and data["total_count"] == len(artifacts) and len(artifacts) < 100
+                and 0 <= data["total_count"] < 100 and len(artifacts) < 100
                 and all(isinstance(a, dict) for a in artifacts), "PAGES_LIST")
+        if data["total_count"] != len(artifacts):
+            # Do not admit any bytes based on an inconsistent listing.
+            # Count and list can propagate independently. Require two fresh
+            # consecutive complete observations before deploying.
+            print(f"PAGES_LIST_RETRY poll={poll + 1} total={data['total_count']} listed={len(artifacts)}")
+            consecutive = 0
+            if poll != 19:
+                sleep(3)
+            continue
         matches = [a for a in artifacts if a.get("name") == name]
         ids = [a for a in artifacts if a.get("id") == artifact_id]
         require(len(matches) <= 1 and len(ids) <= 1, "PAGES_DUPLICATE")
@@ -206,9 +238,14 @@ def prepare_ci(output: Path, revision: str, artifact_id: int, run_id: int, attem
     check_current_main(revision, query)
     artifact = query(f"actions/artifacts/{artifact_id}")
     require(artifact.get("id") == artifact_id, "ARTIFACT")
+    origin = ci_artifact_attempt(artifact, revision, attempt)
+    # The latest effective jobs include successful jobs inherited by a
+    # partial rerun. Earlier producer evidence is checked separately.
     checksum = check_ci_origin(artifact, query(f"actions/runs/{run_id}"),
-                               query(f"actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"),
-                               revision, run_id, attempt)
+                               query(f"actions/runs/{run_id}/jobs?per_page=100"),
+                               revision, run_id, attempt,
+                               origin_jobs=query(f"actions/runs/{run_id}/attempts/{origin}/jobs?per_page=100")
+                               if origin != attempt else None)
     wrapper = download(artifact_id) if download else gh("api", f"repos/{REPOSITORY}/actions/artifacts/{artifact_id}/zip", binary=True)
     require(digest(wrapper) == checksum, "PROVIDER_DIGEST")
     files = read_archive(wrapper, {ARCHIVE})

@@ -89,7 +89,7 @@ class ReleaseTests(unittest.TestCase):
             "branches/main": {"commit": {"sha": self.revision}},
             f"actions/artifacts/{self.artifact_id}": self.artifact,
             f"actions/runs/{self.run_id}": self.run,
-            f"actions/runs/{self.run_id}/attempts/{self.attempt}/jobs?per_page=100": self.jobs,
+            f"actions/runs/{self.run_id}/jobs?per_page=100": self.jobs,
         }[path])
 
     def test_verified_ci_origin_and_byte_preserving_package(self):
@@ -149,6 +149,33 @@ class ReleaseTests(unittest.TestCase):
             with self.subTest(change=change):
                 with self.assertRaisesRegex(ValueError, "JOBS"):
                     check_ci_origin(self.artifact, self.run, jobs, self.revision, self.run_id, self.attempt)
+
+    def test_partial_rerun_admits_exact_earlier_producer_bytes(self):
+        self.artifact["name"] = f"platform-studio-{self.revision}-1"
+        producer = {"name": "Local WASM, WebGPU and Chromium / ubuntu-24.04",
+                    "run_attempt": 1, "run_id": self.run_id, "head_sha": self.revision,
+                    "status": "completed", "conclusion": "success"}
+        earlier = {"total_count": 1, "jobs": [producer]}
+        def query(path):
+            if path == f"actions/runs/{self.run_id}/attempts/1/jobs?per_page=100":
+                return copy.deepcopy(earlier)
+            return self.query(path)
+        result = prepare_ci(self.output, self.revision, self.artifact_id, self.run_id, self.attempt,
+                            repo=self.repo, query=query, download=lambda _: self.wrapper)
+        self.assertEqual(result["archive_sha256"], checksum(self.data))
+        for bad in (None, {"total_count": 0, "jobs": []},
+                    {"total_count": 2, "jobs": [producer, producer]},
+                    {"total_count": 1, "jobs": [{**producer, "run_attempt": 2}]},
+                    {"total_count": 1, "jobs": [{**producer, "head_sha": "e" * 40}]},
+                    {"total_count": 1, "jobs": [{**producer, "run_id": 999}]},
+                    {"total_count": 1, "jobs": [{**producer, "conclusion": "failure"}]}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "ARTIFACT_ATTEMPT"):
+                check_ci_origin(self.artifact, self.run, self.jobs, self.revision,
+                                self.run_id, self.attempt, origin_jobs=bad)
+        self.artifact["name"] = f"platform-studio-{self.revision}-3"
+        with self.assertRaisesRegex(ValueError, "ARTIFACT"):
+            check_ci_origin(self.artifact, self.run, self.jobs, self.revision,
+                            self.run_id, self.attempt, origin_jobs=earlier)
 
     def test_changed_archive_cannot_be_admitted_by_self_reported_hash_index(self):
         files = read_archive(self.data, ASSETS | {MANIFEST, INDEX})
@@ -602,16 +629,30 @@ class PagesVisibilityTests(unittest.TestCase):
             self.wait(query, delays)
         self.assertEqual(delays, [3] * 19)
 
-    def test_bad_identity_and_incomplete_list_fail_immediately(self):
+    def test_bad_identity_and_invalid_list_fail_immediately(self):
         a = self.artifact()
         for value in ([self.artifact(id=111)], [self.artifact(name="wrong")],
                       [a, a], [self.artifact(expired=True)], [self.artifact(size_in_bytes=0)],
-                      {"total_count": 2, "artifacts": [a]}, ValueError("E_STUDIO_RELEASE_GITHUB_COMMAND")):
+                      {"total_count": 100, "artifacts": [a]}, {"total_count": "2", "artifacts": [a]},
+                      ValueError("E_STUDIO_RELEASE_GITHUB_COMMAND")):
             query, _ = self.provider([value])
             delays = []
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "PAGES_|GITHUB_COMMAND"):
                 self.wait(query, delays)
             self.assertEqual(delays, [])
+
+    def test_incomplete_listing_resets_visibility_and_is_never_admitted(self):
+        a = self.artifact()
+        partial = {"total_count": 2, "artifacts": [a]}
+        query, _ = self.provider([[a], partial, [a], [a]])
+        delays = []
+        self.assertEqual(self.wait(query, delays)["polls"], 4)
+        self.assertEqual(delays, [3, 3, 3])
+        query, _ = self.provider([partial])
+        delays = []
+        with self.assertRaisesRegex(ValueError, "PAGES_NOT_VISIBLE"):
+            self.wait(query, delays)
+        self.assertEqual(delays, [3] * 19)
 
     def test_stale_main_after_visibility_is_rejected(self):
         query, _ = self.provider([[self.artifact()]], drift=True)
