@@ -315,6 +315,32 @@ try{
     }
   }
   assert.ok(reliefChanged>40000&&reliefProtected>1000&&reliefSign>0);
+  // V2 native/JS/independent oracle: the old v1 cases and thresholds remain
+  // unchanged. V2 uses the same canonical field with two appended seeds.
+  const h6={...h,octaves:6,seeds:[...h.seeds,123456789,4294967295]};
+  let extendedChecked=0,extendedError=0,extendedChanged=0,extendedProtected=0;
+  for(const variant of [variants[0],variants[2],variants[4]]){
+    const shape={...variant,relief:h6},source=canonical(shape),digest=hash(source),p=packageFor(digest);
+    p.model.volumes.surface.format="analytic_relief_v2";
+    const evaluate=await prepareAnalyticReliefResource(p.model.volumes.surface,source);
+    writeFileSync(path,serializePackage(p));writeFileSync(sourcePath,source);
+    const rows=run().trim().split(/\r?\n/);assert.equal(rows.length,grid.length);
+    assert.deepEqual(rows,run("--reverse").trim().split(/\r?\n/).reverse());
+    for(let i=0;i<grid.length;i++){
+      const point=grid[i],q=point.map((v,j)=>v-shape.primitive.center[j]),m=shape.mask;
+      const u=m.kind==="all"?1:Math.max(0,Math.min(1,(q.reduce((a,x,j)=>a+x*m.normal[j],0)-m.offset)/m.width)),blend=u*u*(3-2*u);
+      const b=oracle(shape,point),want=b-blend*displacement(q,h6),old=b-blend*displacement(q,h);
+      const actual=Number(rows[i].split("\t")[1]),js=evaluate(point).value,e=Math.max(Math.abs(actual-want),Math.abs(js-want));
+      assert.ok(e<1e-11);extendedError=Math.max(extendedError,e);extendedChanged+=+(Math.abs(actual-old)>1e-7);
+      if(u===0){assert.equal(actual,b);assert.equal(js,b);extendedProtected++;}extendedChecked++;
+    }
+  }
+  assert.ok(extendedChanged>1000&&extendedProtected>1000);
+  for(const relief of [null,{...h6,octaves:7,seeds:[...h6.seeds,1]},{...h6,unit:.25,frequency:8},{...h6,octaves:4,seeds:h.seeds}]){
+    const source=canonical({...variants[0],relief}),p=packageFor(hash(source));p.model.volumes.surface.format="analytic_relief_v2";reject(source,p);
+  }
+  reject(canonical({...variants[0],relief:h6})); // v1 cannot silently admit six levels
+  console.log("A8D_NATIVE_EXTENDED_RELIEF_PASS",JSON.stringify({checked:extendedChecked,maxError:extendedError,changed:extendedChanged,protected:extendedProtected,negative:5}));
   const reliefBad=[{...h,octaves:5},{...h,octaves:3},{...h,decay:0},{...h,decay:.3},
     {...h,seeds:[0,1,-1,2]},{...h,seeds:[0,1,4294967296,2]},{...h,seeds:[0,1,.5,2]},
     {...h,unit:0},{...h,frequency:9},{...h,amplitude:.125,decay:.25},{...h,anchor:[65,0,0]}];

@@ -1040,6 +1040,41 @@ try{
         console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
       }
 
+      // N6 must pass through the actual shared viewer, not only a compute fixture.
+      {
+        const text=await gallery.evaluate(async()=>{
+          const {buildReliefSeatBundle,deriveExtendedReliefBundle}=await import("/r05-view.mjs");
+          return deriveExtendedReliefBundle(await buildReliefSeatBundle());
+        });
+        const bytes=Buffer.from(text),digest=hash(bytes),id="import_"+digest;
+        assert.equal(digest,"b2a946fa157261c08c9f11f150fa37540545e605265f2524d6e46cfb84f9f631");
+        await changeGpu(()=>upload(bytes,"six-octave-seat.json"),120000);
+        assert.equal(await gpuCanvas.getAttribute("data-revision"),id);
+        assert.equal(await importStatus.getAttribute("data-state"),"READY");
+        const inspect=async zoom=>{
+          assert.equal(await gpuCanvas.getAttribute("data-revision"),id);
+          assert.equal(Number(await gpuCanvas.getAttribute("data-zoom")),zoom);
+          const data=await gpuCanvas.evaluate(c=>({...c.dataset,width:c.width,height:c.height}));
+          assert.equal(data.state,"READY");assert.equal(data.renderEpoch,data.requestedEpoch);
+          assert.equal(data.width*3,data.height*4);assert.ok(data.width>280&&data.width<=840);
+          const recovery=JSON.parse(data.recovery);
+          assert.equal(recovery.initial,recovery.retried);
+          assert.equal(recovery.initial,recovery.resolved+recovery.sampled+recovery.remaining);
+          assert.equal(recovery.remaining,0,JSON.stringify(recovery));
+          assert.equal(recovery.edgeRays,16*recovery.edgeRetried);
+          for(const key of ["ms","gpuMs","recoveryMs"])assert.ok(Number.isFinite(Number(data[key]))&&Number(data[key])>=0);
+          return {zoom,raster:data.raster,ms:Number(data.ms),gpuMs:Number(data.gpuMs),recoveryMs:Number(data.recoveryMs),...recovery};
+        };
+        const first=await gpuCanvas.screenshot(),one=await inspect(1);
+        await summary.click();assert.deepEqual(await g1Save(gallery,"#gallery-export"),bytes);await summary.click();
+        await changeGpu(()=>gallery.locator("#gallery-100x").click(),120000);
+        const hundred=await inspect(100);assert.notDeepEqual(await gpuCanvas.screenshot(),first);
+        await changeGpu(()=>gallery.locator("#gallery-reset").click(),120000);
+        const returned=await inspect(1);assert.deepEqual(await gpuCanvas.screenshot(),first);
+        await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
+        console.log("STUDIO_A8D_N6_SHARED_VIEWER_PASS",JSON.stringify({digest,exactExport:true,zoomReturn:true,one,hundred,returned}));
+      }
+
       // A7a: materialized constructive data is imported through the same viewer.
       const detail=await gallery.evaluate(buildDetailFixture);
       const detailBytes=Buffer.from(detail.text),detailId="import_"+detail.digest;

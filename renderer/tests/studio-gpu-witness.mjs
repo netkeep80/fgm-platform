@@ -78,7 +78,7 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
   return (async()=>{
     if(!['base','relief-rays','relief-frames'].includes(lane))throw Error('E_STUDIO_MATH_LANE');
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefEndpointReuseShader,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader,reliefPreviewRGB,reliefRecoveryShader,recoverReliefPixels,buildReliefSeatBundle,admitAnalyticBundle}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefEndpointReuseShader,extendedReliefShader,deriveExtendedReliefBundle,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader,reliefPreviewRGB,reliefRecoveryShader,recoverReliefPixels,refineReliefPixels,buildReliefSeatBundle,admitAnalyticBundle}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -562,6 +562,15 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
           else if(old[i+3]!==next[i+3])changedUnknownWork++;
         }
         if(known===0||saved===0)throw Error("A8D_ENDPOINT_COVERAGE");
+        // Exercise the new 16-word layout with the same diagnostic solver.
+        const extended=(await admitAnalyticBundle(await deriveExtendedReliefBundle(await buildReliefSeatBundle()))).packet;
+        const extendedPipe=await makePipe(extendedReliefShader(reliefMotifRayShader));
+        const extendedRays=[];
+        for(let i=0;i<7;i++)for(let j=0;j<7;j++)extendedRays.push([[8+i*1.1,8+j*1.1,32],[0,0,-1]]);
+        const ext=await runRounded({geometry:extended.rounded.geometry,rounding:extended.rounded.rounding,reliefData:extended.reliefData},extendedRays,extendedPipe);
+        let extHits=0;for(let i=0;i<ext.length;i+=16)if(ext[i]===1)extHits++;
+        if(extHits===0)throw Error("A8D_EXTENDED_GPU_COVERAGE");
+        reliefGrid.extended={rays:extendedRays.length,hits:extHits};
         reliefGrid.endpointReuse={rays:pairedRays.length,known,newlyKnown,changedUnknownWork,oldWork,newWork,saved};
         console.log("STUDIO_A8D_ENDPOINT_REUSE_PASS",JSON.stringify(reliefGrid.endpointReuse));
         return {reliefGrid,adapter:adapter.info?.architecture};
@@ -592,13 +601,13 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
           neutralFrame.closeups[1].hits!==768||neutralFrame.closeups[1].colors!==1)
           throw Error("A8_NEUTRAL_LIGHT "+JSON.stringify(neutralFrame));
         // Actual model, actual production status shader and CPU recovery.
-        const actual=(await admitAnalyticBundle(await buildReliefSeatBundle())).packet;
-        const w=32,h=24,rowBytes=256,resources=[];
+        async function checkSeatMultiView(actual,frameCode,zooms,requireRecovery,{w=32,h=24,yaws=[0,Math.PI/2,Math.PI,3*Math.PI/2],settled=false}={}){
+        const rowBytes=Math.ceil(w*4/256)*256,resources=[];
         const buffer=(size,usage)=>{const v=device.createBuffer({size,usage});resources.push(v);return v};
         const tex=device.createTexture({size:[w,h],format:"rgba8unorm",usage:GPUTextureUsage.STORAGE_BINDING|GPUTextureUsage.COPY_SRC});
         const views=[];
         try{
-          const fp=await makePipe(reliefRecoveryShader(reliefMotifFrameShader),"frame"),
+          const fp=await makePipe(reliefRecoveryShader(frameCode),"frame"),
             model=buffer(actual.rounded.geometry.data.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
             round=buffer(actual.rounded.rounding.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
             relief=buffer(actual.reliefData.byteLength,GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST),
@@ -607,24 +616,46 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
           for(const [target,bytes] of [[model,actual.rounded.geometry.data],[round,actual.rounded.rounding],[relief,actual.reliefData]])device.queue.writeBuffer(target,0,bytes);
           const input=device.createBindGroup({layout:fp.getBindGroupLayout(0),entries:[{binding:0,resource:{buffer:model}},{binding:4,resource:{buffer:round}},{binding:5,resource:{buffer:relief}}]});
           const camera=device.createBindGroup({layout:fp.getBindGroupLayout(1),entries:[{binding:0,resource:{buffer:uniform}},{binding:1,resource:tex.createView()}]});
-          for(const yaw of [0,Math.PI/2,Math.PI,3*Math.PI/2])for(const zoom of [1,1.73,100]){
+          for(const yaw of yaws)for(const zoom of zooms){
+            const started=performance.now();
             const pitch=Math.asin(1/Math.sqrt(3)),params=analyticGpuCamera(actual,{yaw,pitch,zoom,width:w,height:h});
             device.queue.writeBuffer(uniform,0,params);
             const enc=device.createCommandEncoder(),pass=enc.beginComputePass();pass.setPipeline(fp);pass.setBindGroup(0,input);pass.setBindGroup(1,camera);
             pass.dispatchWorkgroups(Math.ceil(w/8),Math.ceil(h/8));pass.end();
             enc.copyTextureToBuffer({texture:tex},{buffer:read,bytesPerRow:rowBytes},{width:w,height:h});device.queue.submit([enc.finish()]);
             await read.mapAsync(GPUMapMode.READ);const raw=new Uint8Array(read.getMappedRange().slice(0));read.unmap();
+            const gpuMs=performance.now()-started;
             let hits=0,misses=0,unknown=0;
             for(let y=0;y<h;y++)for(let x=0;x<w;x++){
               const status=raw[y*rowBytes+x*4+3];if(status===255)hits++;else if(status===64)misses++;else if(status===0)unknown++;else throw Error("A8D_FRAME_STATUS");
             }
-            const c=recoverReliefPixels(actual,raw,rowBytes,w,h,params,8192,2048,1024);
-            if(c.initial!==unknown||c.remaining!==0||c.edgeRays!==4*c.edgeRetried)throw Error("A8D_SEAT_MULTIVIEW "+JSON.stringify({yaw,zoom,hits,misses,c}));
-            views.push({yaw,zoom,hits,misses,...c});
+            const recoveryStart=performance.now();
+            const c=settled?await refineReliefPixels(actual,raw,rowBytes,w,h,params):recoverReliefPixels(actual,raw,rowBytes,w,h,params,8192,2048,1024);
+            if(!c||c.initial!==unknown||c.remaining!==0||c.edgeRays!==(settled?16:4)*c.edgeRetried)throw Error("A8D_SEAT_MULTIVIEW "+JSON.stringify({yaw,zoom,hits,misses,c}));
+            views.push({yaw,zoom,hits,misses,...c,gpuMs,recoveryMs:performance.now()-recoveryStart});
           }
         }finally{tex.destroy();for(const v of resources)v.destroy();}
-        if(!views.some(v=>v.initial>0)||!views.some(v=>v.edgeMixed>0))throw Error("A8D_SEAT_MULTIVIEW_COVERAGE");
-        reliefGrid.seatMultiView={views,pixels:views.length*w*h,remaining:views.reduce((a,v)=>a+v.remaining,0)};
+        if(requireRecovery&&(!views.some(v=>v.initial>0)||!views.some(v=>v.edgeMixed>0)))throw Error("A8D_SEAT_MULTIVIEW_COVERAGE");
+        if(views.length!==yaws.length*zooms.length||views.some(v=>v.hits+v.misses+v.initial!==w*h)||!views.some(v=>v.hits>0)||!views.some(v=>v.misses>0))throw Error("A8D_SEAT_MULTIVIEW_STATUS_COVERAGE");
+        return {views,pixels:views.length*w*h,remaining:views.reduce((a,v)=>a+v.remaining,0)};
+        }
+        const seatText=await buildReliefSeatBundle();
+        const actual=(await admitAnalyticBundle(seatText)).packet;
+        reliefGrid.seatMultiView=await checkSeatMultiView(actual,reliefMotifFrameShader,[1,1.73,100],true);
+        // Same complete seat, extended packet and production recovery shader.
+        const extended=(await admitAnalyticBundle(await deriveExtendedReliefBundle(seatText))).packet;
+        if(extended.reliefData.length!==16*extended.rounded.geometry.ids.length)throw Error("A8D_EXTENDED_FRAME_LAYOUT");
+        const extFrame=extendedReliefShader(reliefMotifFrameShader);
+        reliefGrid.seatMultiViewExtended=await checkSeatMultiView(extended,extFrame,[1,4,10,100],false);
+        // Explicit maximum-size frame on the same GPU kernel and settled CPU pass.
+        // The application retains its lower raster budget on software adapters.
+        reliefGrid.extendedFullFrame=await checkSeatMultiView(extended,extFrame,[1],false,{w:840,h:630,yaws:[Math.PI/4],settled:true});
+        if(reliefGrid.extendedFullFrame.pixels!==529200||reliefGrid.extendedFullFrame.views[0].edgeRetried===0)throw Error("A8D_EXTENDED_FULL_FRAME_COVERAGE");
+        // Separately compare the actual extended frame kernel to its ray witness.
+        const extendedPipe=await makePipe(extendedReliefShader(reliefMotifRayShader));
+        const extFrameParity=await compareRoundedFrames([[{geometry:extended.rounded.geometry,rounding:extended.rounded.rounding,reliefData:extended.reliefData},extFrame,extendedPipe]]);
+        if(extFrameParity.pixels!==1536||extFrameParity.statuses[1]===0)throw Error("A8D_EXTENDED_FRAME_PARITY_COVERAGE");
+        reliefGrid.extendedFrameParity=extFrameParity;
         reliefGrid.frame={...reliefFrame,unresolvedControl:unresolvedFrame,neutralFrame};
         return {reliefGrid,adapter:adapter.info?.architecture};
       }
@@ -646,6 +677,9 @@ export async function runStudioGpuWitness(page,lane,detailText,motifText){
   else {
     console.log("STUDIO_A8C2B2A_GPU_FRAME_PASS",JSON.stringify(result.reliefGrid.frame));
     console.log("STUDIO_A8D_GPU_MULTIVIEW_PASS",JSON.stringify(result.reliefGrid.seatMultiView));
+    console.log("STUDIO_A8D_GPU_MULTIVIEW_EXTENDED_PASS",JSON.stringify(result.reliefGrid.seatMultiViewExtended));
+    console.log("STUDIO_A8D_GPU_EXTENDED_FRAME_PARITY_PASS",JSON.stringify(result.reliefGrid.extendedFrameParity));
+    console.log("STUDIO_A8D_GPU_EXTENDED_FULL_FRAME_PASS",JSON.stringify(result.reliefGrid.extendedFullFrame));
   }
   console.log("STUDIO_GPU_MATH_LANE_PASS",JSON.stringify({lane,ms:performance.now()-start,adapter:result.adapter}));
   return result;

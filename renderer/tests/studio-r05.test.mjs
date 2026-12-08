@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels, prepareReliefParallelTracer, sha256 } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels, prepareReliefParallelTracer, sha256, deriveExtendedReliefBundle } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1351,6 +1351,25 @@ test("A8-D silhouette footprint samples explicit HIT/MISS boundaries, never matc
   const same=original.slice();same[7]=255;same[11]=255;const before=same.slice();assert.equal(recoverReliefPixels(packet,same,12,3,1,params,0,0,1024).edgeRetried,0);assert.deepEqual(same,before);
 });
 
+test("A8-D settled silhouette refinement has no raster-order 1024 edge cutoff",async()=>{
+  const geometry={ids:["neutral"],data:new Float32Array(48)};
+  geometry.data.set([0,0,0,1,1,1,1,0,0,1,0,0,0,0,0,0,1,1,1,0,140,140,140,0]);
+  const words=new Uint32Array(12),f=new Float32Array(words.buffer);f.set([0,0,0,1,3,0,.25]);words[7]=4;words.set([1,2,3,4],8);
+  const packet={rounded:{geometry,rounding:new Float32Array([0,0,0,1,0,0,0,1])},reliefData:words};
+  const width=3,height=630,rowBytes=12,params=new Float32Array([3,.9,0,0,0,.5,0,0,0,0,0,0,-1,0,0,0]);
+  const original=new Uint8Array(rowBytes*height);
+  for(let y=0;y<height;y++)original.set([99,99,99,255,18,27,40,64,18,27,40,64],y*rowBytes);
+  const bounded=original.slice(),c=recoverReliefPixels(packet,bounded,rowBytes,width,height,params,0,0,1024);
+  assert.equal(c.edgeRetried,1024);assert.equal(c.edgeRays,4096);assert.equal(bounded[(height-1)*rowBytes+3],255);
+  const run=async pixels=>{let tick=0,yields=0;const counts=await refineReliefPixels(packet,pixels,rowBytes,width,height,params,{clock:()=>tick++,sliceMs:64,yieldTask:async()=>{yields++;}});assert.ok(yields>0);return counts;};
+  const pixels=original.slice(),full=await run(pixels);
+  assert.equal(full.edgeRetried,1260);assert.equal(full.edgeRays,20160);assert.equal(full.edgeSampled,1260);assert.equal(full.edgeMixed,630);assert.equal(full.remaining,0);
+  for(let y=0;y<height;y++){assert.equal(pixels[y*rowBytes+3],128);assert.equal(pixels[y*rowBytes+7],128);assert.deepEqual(pixels.subarray(y*rowBytes+8,y*rowBytes+12),original.subarray(y*rowBytes+8,y*rowBytes+12));}
+  const repeat=original.slice();assert.deepEqual(await run(repeat),full);assert.deepEqual(repeat,pixels);
+  let ticks=0,yields=0;const cancelled=original.slice(),stop=await refineReliefPixels(packet,cancelled,rowBytes,width,height,params,{clock:()=>ticks++,sliceMs:64,yieldTask:async()=>{yields++;},cancelled:()=>yields>=40});
+  assert.equal(stop,null);assert.ok(cancelled.some((v,i)=>i%4===3&&v===128));assert.equal(cancelled[(height-1)*rowBytes+3],255);
+});
+
 test("A8-D actual relief bundle: 48 views of the same field on float32 camera rays",async()=>{
   const model=await admitAnalyticBundle(await buildReliefSeatBundle()),w=64,h=48;let checked=0;
   for(const pitch of [Math.asin(1/Math.sqrt(3)),0,-.43])for(const zoom of [1,1.73,10,100])
@@ -1498,4 +1517,151 @@ test("A8-D исследование: полная и усечённая геом
   assert.equal(views.length,8);assert.ok(views.some(v=>v.boundary));assert.ok(views.some(v=>v.zoom===100&&v.pixels.length>=2));
   assert.equal(admitted.digest,await sha256(admitted.text));
   console.log("STUDIO_A8D_SCALE_RESEARCH",JSON.stringify({digest:admitted.digest,extent,scales,views}));
+});
+
+
+test("A8-D исследование: 6/8 октав, сохранение семян, локальные корни частей",async()=>{
+  const admitted=await admitAnalyticBundle(await buildReliefSeatBundle()),packet=admitted.packet;
+  const pkg=JSON.parse(JSON.parse(admitted.text).package),base=packet.rounded.geometry,stride=base.data.length/base.ids.length;
+  const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=x=>Math.hypot(...x),sub=(a,b)=>a.map((v,i)=>v-b[i]);
+  const hash=(x,y,z,seed)=>{
+    const mask=0xffffffffn;
+    let h=(BigInt(seed)^(BigInt(x)*0x9e3779b9n)^(BigInt(y)*0x85ebca6bn)^(BigInt(z)*0xc2b2ae35n))&mask;
+    h=((h^(h>>16n))*0x7feb352dn)&mask;h=((h^(h>>15n))*0x846ca68bn)&mask;
+    return Number((h^(h>>16n))&mask);
+  };
+  function noise(p,seed){
+    const c=p.map(Math.floor),t=p.map((v,i)=>v-c[i]),u=t.map(v=>v*v*(3-2*v)),du=t.map(v=>6*v*(1-v));
+    let value=0;const g=[0,0,0];
+    for(let k=0;k<8;k++){
+      const b=[k&1,(k>>1)&1,(k>>2)&1],w=b.map((x,i)=>x?u[i]:1-u[i]);
+      const a=2*(hash(...c.map((x,i)=>x+b[i]),seed)>>>8)/16777215-1;
+      value+=a*w[0]*w[1]*w[2];
+      for(let i=0;i<3;i++)g[i]+=a*(b[i]?du[i]:-du[i])*w[(i+1)%3]*w[(i+2)%3];
+    }
+    return {value,g};
+  }
+  const {shapes}=analyticPacketFit(packet),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  for(const g of shapes)for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],g.center[i]-g.half[i]);hi[i]=Math.max(hi[i],g.center[i]+g.half[i]);}
+  const extent=norm(sub(hi,lo)),pixel100=extent/(630*.82*100),parts=[];
+  let checked=0,maxLattice32=0;
+  for(let j=0;j<base.ids.length;j++){
+    const g=base.data.subarray(j*stride,j*stride+12),center=Array.from(g.subarray(0,3)),kind=g[3];
+    const words=packet.reliefData.subarray(j*12,j*12+12),f=new Float32Array(words.buffer,words.byteOffset,7);
+    const anchor=Array.from(f.subarray(0,3)),unit=f[3],frequency=f[4],amp=f[5],decay=f[6];
+    const seeds=await Promise.all(Array.from({length:8},async(_,k)=>parseInt((await sha256(JSON.stringify(["fgm:relief:1",pkg.model.seed,base.ids[j],"geometry",k]))).slice(0,8),16)));
+    assert.deepEqual(seeds.slice(0,4),Array.from(words.subarray(8,12)));
+    const b=packet.rounded.rounding.subarray(j*8,j*8+8),mn=Array.from(b.subarray(4,7));
+    const tailBound=n=>amp*decay**4*(1-decay**(n-4))/(1-decay);
+    const gradBound=n=>3*Math.sqrt(3)*amp*frequency/unit*(2*decay)**4*(1-(2*decay)**(n-4))/(1-2*decay);
+    function extended(p,n){
+      const old=sampleReliefAnalyticPacket(packet,j,p),q=sub(p,center);
+      if(n===4)return old;
+      let v=0;const grad=[0,0,0],f32=Math.fround;
+      for(let k=4;k<n;k++){
+        const a=amp*decay**k,f=frequency/unit*2**k,coords=q.map((v,i)=>(v-anchor[i])*f);
+        const approx=p.map((v,i)=>f32(f32(f32(f32(v)-center[i])-anchor[i])*f32(f32(frequency/unit)*2**k)));
+        maxLattice32=Math.max(maxLattice32,...coords.map((v,i)=>Math.abs(v-approx[i])));
+        const z=noise(coords,seeds[k]);v+=a*z.value;for(let i=0;i<3;i++)grad[i]+=a*f*z.g[i];
+      }
+      assert.ok(Math.abs(v)<=tailBound(n)+1e-12,"field tail");assert.ok(norm(grad)<=gradBound(n)+1e-12,"gradient tail");checked++;
+      const u=b[1]===0?1:Math.max(0,Math.min(1,(dot(q,mn)-b[2])/b[3])),m=u*u*(3-2*u);
+      const dm=mn.map(x=>x*(b[1]===0?0:6*u*(1-u)/b[3]));
+      const gradient=old.gradient&&old.gradient.map((x,i)=>x-m*grad[i]-v*dm[i]);
+      return {value:old.value-m*v,gradient,normal:gradient&&gradient.map(x=>x/norm(gradient))};
+    }
+    // Isolated regular patch of each actual part; not scene visibility.
+    const d=kind===2?[0,0,-1]:kind===3?[1,0,0]:[-1,0,0];
+    const face=kind===2?[0,0,g[7]]:kind===3?[-g[4],0,0]:[g[4],0,0];
+    const stats={6:{maxDepth:0,maxDepthPixels100:0,maxNormal:0,maxTail:0},8:{maxDepth:0,maxDepthPixels100:0,maxNormal:0,maxTail:0}};
+    let accepted=0,skipped=0;
+    for(let u=-2;u<=2;u++)for(let v=-2;v<=2;v++){
+      const offset=kind===2?[u*.13,v*.13,0]:[0,u*.13,v*.13],p=t=>center.map((x,i)=>x+face[i]+offset[i]+t*d[i]);
+      const fields=[4,6,8].map(n=>t=>extended(p(t),n));
+      function root(F){
+        let l=-.25,r=.25;
+        if(!(F(l).value>0&&F(r).value<0))return null;
+        for(let k=0;k<=8;k++){const a=F(l+(r-l)*k/8);if(!a.gradient||dot(a.gradient,d)>=-.1)return null;}
+        for(let k=0;k<32;k++){const mid=(l+r)/2;if(F(mid).value>0)l=mid;else r=mid;}
+        const t=(l+r)/2,a=F(t);return a.normal?{t,...a}:null;
+      }
+      const roots=fields.map(root);if(roots.some(v=>!v)){skipped++;continue;}
+      accepted++;const r4=roots[0];
+      for(let i=1;i<3;i++){
+        const n=i===1?6:8,v=roots[i],s=stats[n],depth=Math.abs(v.t-r4.t);
+        s.maxDepth=Math.max(s.maxDepth,depth);s.maxDepthPixels100=Math.max(s.maxDepthPixels100,depth/pixel100);
+        s.maxNormal=Math.max(s.maxNormal,norm(sub(v.normal,r4.normal)));
+        s.maxTail=Math.max(s.maxTail,Math.abs(fields[i](r4.t).value-r4.value));
+      }
+    }
+    assert.ok(accepted>=20,base.ids[j]+" coverage "+accepted);
+    assert.ok(stats[6].maxDepth>1e-7&&stats[8].maxDepth>1e-7,base.ids[j]+" nonzero extension");
+    parts.push({id:base.ids[j],accepted,skipped,stats,tail6:tailBound(6),tail8:tailBound(8)});
+  }
+  assert.equal(parts.length,4);assert.equal(await sha256(admitted.text),admitted.digest);
+  console.log("STUDIO_A8D_EXTENDED_OCTAVE_RESEARCH",JSON.stringify({digest:admitted.digest,parts,checked,maxLattice32,pixel100,
+    domain:{n4:640*32*2**3,n6:640*32*2**5,n8:640*32*2**7},seedPrefix:true}));
+});
+
+
+test("A8-D six-octave candidate is deterministic and preserves the original model seed",async()=>{
+  const canonical=x=>Array.isArray(x)?"["+x.map(canonical).join(",")+"]":x!==null&&typeof x==="object"?
+    "{"+Object.keys(x).sort().map(k=>JSON.stringify(k)+":"+canonical(x[k])).join(",")+"}":JSON.stringify(x);
+  const hash=s=>createHash("sha256").update(s,"utf8").digest("hex");
+  const source=await buildReliefSeatBundle(),old=await admitAnalyticBundle(source),raw=await deriveExtendedReliefBundle(source),next=await admitAnalyticBundle(raw);
+  assert.equal(raw,await deriveExtendedReliefBundle(source));assert.notEqual(next.digest,old.digest);
+  const a=JSON.parse(source),b=JSON.parse(raw),p=JSON.parse(a.package),q=JSON.parse(b.package);
+  assert.equal(q.model.seed,p.model.seed);assert.equal(q.generation.resources.parent,old.digest);
+  const aa=JSON.parse(a.appearance),bb=JSON.parse(b.appearance);
+  assert.equal(aa.seed,bb.seed);assert.deepEqual(aa.parts,bb.parts);assert.notEqual(aa.model,bb.model);
+  assert.deepEqual(old.packet.rounded.rounding,next.packet.rounded.rounding);
+  assert.deepEqual(old.packet.rounded.geometry.data,next.packet.rounded.geometry.data);
+  const w=next.packet.reliefData;assert.equal(w.length,64);
+  for(let j=0;j<4;j++){
+    assert.equal(w[j*16+7],6);assert.deepEqual(w.slice(j*16+8,j*16+12),old.packet.reliefData.slice(j*12+8,j*12+12));
+    assert.deepEqual(Array.from(w.slice(j*16+14,j*16+16)),[0,0]);
+    const d=q.model.volumes[q.model.contributions[j].field.program.nodes[0].source],x=JSON.parse(b.resources[d.sha256]);
+    assert.equal(d.format,"analytic_relief_v2");
+    const oracle=await prepareAnalyticReliefResource(d,b.resources[d.sha256]);
+    const center=x.primitive.center;
+    for(let i=0;i<24;i++){
+      const p=center.map((v,k)=>v+Math.sin(i+k*1.3));
+      const u=oracle(p),v=sampleReliefAnalyticPacket(next.packet,j,p);
+      assert.ok(Math.abs(u.value-v.value)<1e-5);
+      if(u.normal&&v.normal)assert.ok(Math.hypot(...u.normal.map((x,k)=>x-v.normal[k]))<1e-4);
+    }
+    await assert.rejects(()=>prepareAnalyticReliefResource({...d,format:"analytic_relief_v1"},b.resources[d.sha256]));
+    x.relief.unit=.25;x.relief.frequency=8;
+    const bad=canonical(x);await assert.rejects(()=>prepareAnalyticReliefResource({format:d.format,sha256:hash(bad)},bad));
+  }
+  // Tamper with an added seed and recompute every content digest: admission
+  // must still reject the invalid seed derivation, not merely a stale hash.
+  const first=q.model.contributions[0].field.program.nodes[0].source,descriptor=q.model.volumes[first];
+  const resource=JSON.parse(b.resources[descriptor.sha256]);resource.relief.seeds[5]^=1;resource.relief.seeds[5]>>>=0;
+  delete b.resources[descriptor.sha256];const changed=canonical(resource);descriptor.sha256=hash(changed);b.resources[descriptor.sha256]=changed;
+  bb.model=hash(canonical(["fgm:model:1",{format:q.format,interpreter:q.interpreter,model:q.model}]));
+  b.package=canonical(q);b.appearance=canonical(bb);b.appearance_sha256=hash(b.appearance);
+  await assert.rejects(()=>admitAnalyticBundle(canonical(b)),/E_SEAT_BUNDLE/);
+  await assert.rejects(()=>deriveExtendedReliefBundle(raw));
+  const trace=prepareReliefParallelTracer(next.packet,[0,0,-1]);
+  assert.deepEqual(trace([12,12,30]),traceReliefAnalyticPacket(next.packet,[12,12,30],[0,0,-1]));
+  // Whole-scene comparison, not isolated per-part roots. Use one fixed
+  // full-field camera for both packets, including occlusion/owner changes.
+  let checked=0,oldUnknown=0,newUnknown=0,changedOwner=0,changedStatus=0,changedDepth=0;
+  const fit=analyticPacketFit(next.packet),views=[];
+  for(const yaw of [0,Math.PI/2,Math.PI,3*Math.PI/2])for(const zoom of [1,4,10,100]){
+    const cam=surfaceCamera(fit,yaw,Math.asin(1/Math.sqrt(3)),zoom,32,24),d=cam(0,0).d;
+    const before=prepareReliefParallelTracer(old.packet,d),after=prepareReliefParallelTracer(next.packet,d);
+    let unknown=0,hits=0;
+    for(let y=0;y<24;y++)for(let x=0;x<32;x++){
+      const o=cam(x,y).o,a=before(o),b=after(o);checked++;
+      oldUnknown+=+(a.status==="UNRESOLVED");newUnknown+=+(b.status==="UNRESOLVED");unknown+=+(b.status==="UNRESOLVED");hits+=+(b.status==="HIT");
+      if(a.status==="UNRESOLVED"||b.status==="UNRESOLVED")continue;
+      changedStatus+=+(a.status!==b.status);
+      if(a.status==="HIT"&&b.status==="HIT"){changedOwner+=+(a.owner!==b.owner);changedDepth+=+(Math.abs(a.t-b.t)>1e-5);}
+    }
+    views.push({yaw,zoom,unknown,hits});
+  }
+  assert.equal(checked,12288);assert.ok(changedDepth>0);
+  console.log("STUDIO_A8D_EXTENDED_BUNDLE_PASS",JSON.stringify({old:old.digest,next:next.digest,words:w.length,seedPrefix:true,checked,oldUnknown,newUnknown,changedOwner,changedStatus,changedDepth,views}));
 });
