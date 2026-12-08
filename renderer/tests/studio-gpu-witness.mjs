@@ -520,8 +520,15 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
         const boundedCall="rrEvalBounded(a,r,q0+mid*dir,hp,L*(hi-lo)*0.5+guard)";
         if(reliefAnalyticRayShader.split(boundedCall).length!==2||reliefMotifRayShader.split(boundedCall).length!==2)
           throw Error("A8D_PREFIX_SHADER_CONTRACT");
-        const fullPipe=await makePipe(reliefAnalyticRayShader.replace(boundedCall,"rrEval(a,r,q0+mid*dir,hp)")),
-          fullMotifPipe=await makePipe(reliefMotifRayShader.replace(boundedCall,"rrEval(a,r,q0+mid*dir,hp)"));
+        // Compare both optimizations against the independent full-evaluation
+        // sorting variant, preserving the existing ray witness and pipeline count.
+        const tauFast="  if(active==1u){return m-w;}";
+        const fullCode=code=>{
+          if(code.split(tauFast).length!==2)throw Error("A8D_TAU_SHADER_CONTRACT");
+          return code.replace(boundedCall,"rrEval(a,r,q0+mid*dir,hp)").replace(tauFast,"");
+        };
+        const fullPipe=await makePipe(fullCode(reliefAnalyticRayShader)),
+          fullMotifPipe=await makePipe(fullCode(reliefMotifRayShader));
         const prefixRays=[...gridRays.filter((_,i)=>i%7===0),...oblique.filter((_,i)=>i%7===0)];
         let prefixChecked=0;
         for(const [p,rays,fast,full] of [
@@ -532,7 +539,7 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
           for(let i=0;i<a.length;i++)if(a[i]!==b[i])throw Error("A8D_PREFIX_GPU "+JSON.stringify({i,fast:a[i],full:b[i]}));
           prefixChecked+=rays.length;
         }
-        reliefGrid.adaptivePrefix={checked:prefixChecked,exact:true};
+        reliefGrid.adaptivePrefix={checked:prefixChecked,exact:true,referenceSorting:true};
         return {reliefGrid,adapter:adapter.info?.architecture};
         }
         const reliefGrid={};
