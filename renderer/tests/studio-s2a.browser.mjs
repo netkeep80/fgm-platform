@@ -971,8 +971,17 @@ try{
         const recovery=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));
         assert.ok(recovery.initial>0&&recovery.resolved>0&&recovery.remaining<recovery.initial);
         assert.equal(recovery.resolved,recovery.hit+recovery.miss);assert.equal(recovery.initial,recovery.resolved+recovery.sampled+recovery.remaining);
-        assert.equal(recovery.subpixelRays,recovery.subpixelRetried*4);assert.ok(recovery.subpixelRetried<=2048);
+        assert.equal(recovery.subpixelRays,recovery.subpixelRetried*4);assert.equal(recovery.retried,recovery.initial);
         console.log("STUDIO_A8D_SEAT_RECOVERY",JSON.stringify(recovery));
+        const prior=await gpuCanvas.getAttribute("data-preview-frame");
+        const area=await gpuCanvas.boundingBox();await gallery.mouse.move(area.x+area.width*.5,area.y+area.height*.5);await gallery.mouse.down();
+        try{
+          await gallery.mouse.move(area.x+area.width*.5+25,area.y+area.height*.5+10);
+          await gallery.waitForFunction(old=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="PREVIEW"&&Number(c.dataset.previewFrame||0)>Number(old||0)&&!c.dataset.recovery;},prior,{timeout:120000});
+        }finally{await gallery.mouse.up();}
+        await gallery.waitForFunction(()=>document.querySelector("#gallery-gpu-preview").dataset.state==="READY",{},{timeout:120000});
+        const final=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));assert.equal(final.retried,final.initial);
+        console.log("STUDIO_A8D_INTERACTIVE_REFINEMENT_PASS",JSON.stringify(final));
         await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
         console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
       }

@@ -1071,15 +1071,31 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
         if(closed||lost)throw Error(gpuError("E_MARS_GPU_LOST"));
         if(busy||canvas.width!==width||canvas.height!==height)throw Error("E_MARS_GPU_FRAME_DOMAIN");
         const params=cameraParameters({...camera,width,height}),start=performance.now();busy=true;let recovery=null,recoveryMs=null;
+        const preview=Boolean(recover&&camera.preview),cancelled=()=>closed||lost||Boolean(camera.cancelled?.());
         const reportStage=name=>{stage=name;viewport?.onStage?.(name);};
         try{
           reportStage("encode");
           await marsGpuChecked(device,async()=>{
-            device.queue.writeBuffer(uniform,0,params);
-            let encoder=device.createCommandEncoder();const pass=encoder.beginComputePass();
-            pass.setPipeline(compute);if(resources.modelInput)pass.setBindGroup(0,resources.modelInput);pass.setBindGroup(1,resources.input);
-            pass.dispatchWorkgroups(Math.ceil(width/8),Math.ceil(height/8));pass.end();
-            if(recover){
+            let encoder;
+            const encode=(stride,offset,rows)=>{
+              const values=params.slice();if(recover){values[3]=stride;values[7]=offset;}
+              device.queue.writeBuffer(uniform,0,values);
+              const enc=device.createCommandEncoder(),pass=enc.beginComputePass();
+              pass.setPipeline(compute);if(resources.modelInput)pass.setBindGroup(0,resources.modelInput);pass.setBindGroup(1,resources.input);
+              pass.dispatchWorkgroups(Math.ceil(width/(8*stride)),Math.ceil(rows/(8*stride)));pass.end();
+              return enc;
+            };
+            if(recover&&!preview){
+              // A tile is at most 32 rows; cancellation does not wait for a full dispatch.
+              for(let y=0;y<height;y+=32){
+                if(cancelled())return;
+                device.queue.submit([encode(1,y,Math.min(32,height-y)).finish()]);
+                await device.queue.onSubmittedWorkDone();
+              }
+              if(cancelled())return;
+              encoder=device.createCommandEncoder();
+            }else encoder=encode(preview?4:1,0,height);
+            if(recover&&!preview){
               reportStage("relief-readback");
               encoder.copyTextureToBuffer({texture},{buffer:readback,bytesPerRow:rowBytes},{width,height});
               device.queue.submit([encoder.finish()]);
@@ -1088,10 +1104,12 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
               try{pixels=new Uint8Array(readback.getMappedRange().slice(0));}finally{readback.unmap();}
               if(closed||lost)throw Error("E_MARS_GPU_LOST");
               reportStage("relief-cpu-recovery");const retryStart=performance.now();
-              recovery=recover(pixels,rowBytes,width,height,params);recoveryMs=performance.now()-retryStart;
+              recovery=await recover(pixels,rowBytes,width,height,params,cancelled);recoveryMs=performance.now()-retryStart;
+              if(!recovery||cancelled())return;
               if(recovery.resolved+recovery.sampled+recovery.edgeSampled>0)device.queue.writeTexture({texture},pixels,{bytesPerRow:rowBytes,rowsPerImage:height},{width,height});
               encoder=device.createCommandEncoder();
             }
+            if(cancelled())return;
             reportStage("canvas-texture");
             const render=encoder.beginRenderPass({colorAttachments:[{view:context.getCurrentTexture().createView(),
               loadOp:"clear",storeOp:"store",clearValue:{r:0,g:0,b:0,a:1}}]});
@@ -1100,7 +1118,8 @@ async function createGalleryGpu(canvas,shader,cameraParameters,onLoss,packetData
             reportStage("queue-completion");await device.queue.onSubmittedWorkDone();
           });
           if(closed||lost)throw Error("E_MARS_GPU_LOST");
-          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery,recoveryMs};
+          if(cancelled())return {cancelled:true};
+          return {levels:params[3],uniformBytes:params.byteLength,ms:performance.now()-start,width,height,recovery,recoveryMs,preview};
         }catch(error){throw Error("E_MARS_GPU_RENDER["+stage+"]: "+gpuError(error))}
         finally{busy=false;if(!lost)stage="idle"}
       }};
@@ -2666,21 +2685,55 @@ export function reliefRecoveryShader(code){
   return code.replace(from,"vec4f(color/255.0,select(select(64.0/255.0,1.0,v.summary.x==1.0),0.0,v.summary.x==2.0))")
     .replace(display,"return vec4f(textureLoad(displayImage,vec2i(p.xy),0).rgb,1.0);");
 }
+export function reliefInteractiveShader(code){
+  const before="if(any(id.xy>=textureDimensions(frameImage))){return;}\n  let o=camera.origin.xyz+f32(id.x)*camera.stepX.xyz+f32(id.y)*camera.stepY.xyz;";
+  const after="textureStore(frameImage,vec2i(id.xy),vec4f(color/255.0,select(select(64.0/255.0,1.0,v.summary.x==1.0),0.0,v.summary.x==2.0)));";
+  seatNeed(code.split(before).length===2&&code.split(after).length===2,"E_ANALYTIC_INTERACTIVE_SHADER");
+  return code.replace(before,`let stride=max(1u,u32(camera.origin.w));
+  let p=id.xy*stride+vec2u(0,u32(camera.stepX.w));
+  let size=textureDimensions(frameImage);
+  if(any(p>=size)){return;}
+  let q=min(vec2f(p)+vec2f(f32(stride-1u)*0.5),vec2f(size-vec2u(1)));
+  let o=camera.origin.xyz+q.x*camera.stepX.xyz+q.y*camera.stepY.xyz;`)
+    .replace(after,`let status=select(select(64.0/255.0,1.0,v.summary.x==1.0),0.0,v.summary.x==2.0);
+  // Neutral placeholder only in the explicitly labelled coarse preview.
+  if(stride>1u&&status==0.0){color=vec3f(90,101,114);}
+  for(var y=0u;y<stride;y++){for(var x=0u;x<stride;x++){
+    let dst=p+vec2u(x,y);
+    if(all(dst<size)){textureStore(frameImage,vec2i(dst),vec4f(color/255.0,status));}
+  }}`);
+}
 export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,limit=8192,subpixelLimit=2048,edgeLimit=0){
+  const it=reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,subpixelLimit,edgeLimit,false);
+  let next;do{next=it.next();}while(!next.done);return next.value;
+}
+// Same recovery algorithm, resumed on the event loop. The per-frame center
+// budget is the actual pixel count, not a raster-order prefix of 8192.
+export async function refineReliefPixels(packet,pixels,rowBytes,width,height,params,{cancelled=()=>false,yieldTask=()=>new Promise(resolve=>setTimeout(resolve,0)),clock=()=>performance.now(),sliceMs=8}={}){
+  const it=reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,width*height,width*height,1024,true);
+  let start=clock(),next;
+  while(true){
+    if(cancelled()){it.return();return null;}
+    next=it.next();if(next.done)return next.value;
+    if(clock()-start>=sliceMs){await yieldTask();start=clock();}
+  }
+}
+function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,subpixelLimit,edgeLimit,complete){
   seatNeed(pixels instanceof Uint8Array&&Number.isInteger(width)&&width>0&&width<=840&&
     Number.isInteger(height)&&height>0&&height<=630&&Number.isInteger(rowBytes)&&rowBytes>=width*4&&
     pixels.length===rowBytes*height&&params instanceof Float32Array&&params.length===16&&
-    params.every(Number.isFinite)&&Number.isInteger(limit)&&limit>=0&&limit<=8192&&
-    Number.isInteger(subpixelLimit)&&subpixelLimit>=0&&subpixelLimit<=2048&&
+    params.every(Number.isFinite)&&Number.isInteger(limit)&&limit>=0&&limit<=(complete?width*height:8192)&&
+    Number.isInteger(subpixelLimit)&&subpixelLimit>=0&&subpixelLimit<=(complete?width*height:2048)&&
     Number.isInteger(edgeLimit)&&edgeLimit>=0&&edgeLimit<=1024,"E_ANALYTIC_RECOVERY");
   const f=Math.fround,d=Array.from(params.subarray(12,15)),clamp=new Uint8ClampedArray(3);
   const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,subpixelRetried:0,subpixelRays:0,sampled:0,mixed:0,remaining:0,edgeRetried:0,edgeRays:0,edgeSampled:0,edgeMixed:0};
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    if((x&63)===0)yield;
     const i=y*rowBytes+x*4;
     if(pixels[i+3]!==0)continue;
     counts.initial++;
     if(counts.retried>=limit)continue;
-    counts.retried++;
+    counts.retried++;yield;
     const o=[0,1,2].map(j=>f(f(params[j]+f(x*params[4+j]))+f(y*params[8+j])));
     const v=traceReliefAnalyticPacket(packet,o,d);
     if(v.status==="UNRESOLVED")continue;
@@ -2709,10 +2762,11 @@ export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,l
   }
   let visited=0;
   outer:for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+    if((x&63)===0)yield;
     const i=y*rowBytes+x*4;
     if(pixels[i+3]!==0)continue;
     if(visited++>=counts.retried-counts.resolved||counts.subpixelRetried>=subpixelLimit)break outer;
-    counts.subpixelRetried++;counts.subpixelRays+=4;
+    counts.subpixelRetried++;counts.subpixelRays+=4;yield;
     const sampled=sampleFootprint(x,y);if(!sampled)continue;
     clamp.set(sampled.rgb);pixels.set(clamp,i);pixels[i+3]=128;
     counts.sampled++;if(sampled.mixed)counts.mixed++;
@@ -2723,12 +2777,13 @@ export function recoverReliefPixels(packet,pixels,rowBytes,width,height,params,l
     const status=new Uint8Array(width*height);
     for(let y=0;y<height;y++)for(let x=0;x<width;x++)status[y*width+x]=pixels[y*rowBytes+x*4+3];
     edge:for(let y=0;y<height;y++)for(let x=0;x<width;x++){
+      if((x&63)===0)yield;
       if(counts.edgeRetried>=edgeLimit)break edge;
       const a=status[y*width+x];if(a!==64&&a!==255)continue;
       const other=a===64?255:64;
       if(!(x>0&&status[y*width+x-1]===other||x+1<width&&status[y*width+x+1]===other||
         y>0&&status[(y-1)*width+x]===other||y+1<height&&status[(y+1)*width+x]===other))continue;
-      counts.edgeRetried++;counts.edgeRays+=4;
+      counts.edgeRetried++;counts.edgeRays+=4;yield;
       const sampled=sampleFootprint(x,y);if(!sampled)continue;
       const i=y*rowBytes+x*4;clamp.set(sampled.rgb);pixels.set(clamp,i);pixels[i+3]=128;
       counts.edgeSampled++;if(sampled.mixed)counts.edgeMixed++;
@@ -2780,7 +2835,7 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=nul
   const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
-  return createGalleryGpu(canvas,hasRelief?reliefRecoveryShader(shader):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params)=>recoverReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,8192,2048,1024):null);
+  return createGalleryGpu(canvas,hasRelief?reliefInteractiveShader(reliefRecoveryShader(shader)):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params,cancelled)=>refineReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,{cancelled}):null);
 }
 
 // A6: admit exact bytes before publishing a model into the session registry.
