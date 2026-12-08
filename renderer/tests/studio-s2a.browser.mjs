@@ -975,13 +975,40 @@ try{
         console.log("STUDIO_A8D_SEAT_RECOVERY",JSON.stringify(recovery));
         const prior=await gpuCanvas.getAttribute("data-preview-frame");
         const area=await gpuCanvas.boundingBox();await gallery.mouse.move(area.x+area.width*.5,area.y+area.height*.5);await gallery.mouse.down();
+        let previewMs;
         try{
           await gallery.mouse.move(area.x+area.width*.5+25,area.y+area.height*.5+10);
-          await gallery.waitForFunction(old=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="PREVIEW"&&Number(c.dataset.previewFrame||0)>Number(old||0)&&!c.dataset.recovery;},prior,{timeout:120000});
-        }finally{await gallery.mouse.up();}
-        await gallery.waitForFunction(()=>document.querySelector("#gallery-gpu-preview").dataset.state==="READY",{},{timeout:120000});
+          // Keep the camera changing throughout the GPU work. An older
+          // completed preview may be presented but may never be READY.
+          await gallery.evaluate(()=>{
+            const c=document.querySelector("#gallery-gpu-preview"),r=c.getBoundingClientRect();
+            let step=0;
+            globalThis.__a8InputStream=setInterval(()=>{
+              c.dispatchEvent(new PointerEvent("pointermove",{bubbles:true,clientX:r.left+r.width*.5+25+(step++%2?3:-3),clientY:r.top+r.height*.5+10}));
+            },25);
+          });
+          await gallery.waitForFunction(old=>{
+            const c=document.querySelector("#gallery-gpu-preview");
+            return Number(c.dataset.previewFrame||0)>Number(old||0)&&Number(c.dataset.renderEpoch)<Number(c.dataset.requestedEpoch)&&!c.dataset.recovery&&c.dataset.state!=="READY";
+          },prior,{timeout:120000});
+          previewMs=Number(await gpuCanvas.getAttribute("data-ms"));
+        }finally{
+          await gallery.evaluate(()=>{clearInterval(globalThis.__a8InputStream);delete globalThis.__a8InputStream;});await gallery.mouse.up();
+        }
+        await gallery.waitForFunction(()=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.renderEpoch===c.dataset.requestedEpoch;},{},{timeout:120000});
         const final=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));assert.equal(final.retried,final.initial);
-        console.log("STUDIO_A8D_INTERACTIVE_REFINEMENT_PASS",JSON.stringify(final));
+        const finalMs=Number(await gpuCanvas.getAttribute("data-ms"));
+        assert.ok(Number.isFinite(previewMs)&&previewMs>=0&&Number.isFinite(finalMs)&&finalMs>=0);
+        console.log("STUDIO_A8D_INTERACTIVE_REFINEMENT_PASS",JSON.stringify({...final,previewMs,finalMs}));
+        // Reproduce the reported zoom factor through real wheel input.
+        // This is a controlled camera, not an assertion of the user's exact pose.
+        await changeGpu(()=>gallery.locator("#gallery-reset").click(),120000);
+        const closeArea=await gpuCanvas.boundingBox();await gallery.mouse.move(closeArea.x+closeArea.width*.5,closeArea.y+closeArea.height*.5);
+        for(let i=0;i<4;i++)await gallery.mouse.wheel(0,-120);
+        await gallery.waitForFunction(()=>{const c=document.querySelector("#gallery-gpu-preview");return c.dataset.state==="READY"&&c.dataset.renderEpoch===c.dataset.requestedEpoch&&Math.abs(Number(c.dataset.zoom)-2.0736)<1e-8;},{},{timeout:120000});
+        const close=JSON.parse(await gpuCanvas.getAttribute("data-recovery"));
+        assert.equal(close.retried,close.initial);assert.equal(close.remaining,0,JSON.stringify(close));
+        console.log("STUDIO_A8D_ZOOM207_PASS",JSON.stringify({raster:await gpuCanvas.getAttribute("data-raster"),ms:Number(await gpuCanvas.getAttribute("data-ms")),...close}));
         await change(()=>gallery.locator("#gallery-select").selectOption("mars27_r1"));
         console.log("STUDIO_A8_RELIEF_GALLERY_PASS",{generic:true,seedStable:true,export:true,zoom100:true,cpu:true,seat:true});
       }
