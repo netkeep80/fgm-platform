@@ -151,14 +151,15 @@ struct Relief {
         return v;
     }
 };
-Relief relief(const Json& x,double feature){
-    Relief h;if(x.is_null())return h;
+Relief relief(const Json& x,double feature,bool extended){
+    Relief h;if(x.is_null()){need(!extended);return h;}
     fields(x,{"anchor","unit","frequency","amplitude","decay","octaves","seeds"});
     h.anchor=vector(x["anchor"],-64,64);h.unit=number(x["unit"],.25,64);
     h.frequency=number(x["frequency"],1,8);h.amplitude=number(x["amplitude"],0,.125);
     h.decay=number(x["decay"],0,.25);need(h.decay>0);
     need(x["octaves"].is_number_integer());
-    const double n=number(x["octaves"],0,4);
+    const double n=number(x["octaves"],extended?5:0,extended?6:4);
+    need(!extended||h.frequency/h.unit<=8);
     need(x["seeds"].is_array()&&x["seeds"].size()==static_cast<std::size_t>(n));
     double a=h.amplitude,A=0;
     for(const auto& seed:x["seeds"]){
@@ -169,7 +170,8 @@ Relief relief(const Json& x,double feature){
 }
 }
 fgm::VolumeSampler prepare_analytic_relief(const fgm::VolumeDescriptor& d,std::string_view bytes){
-    need(d.format=="analytic_relief_v1"&&!bytes.empty()&&bytes.size()<=4096&&
+    const bool extended=d.format=="analytic_relief_v2";
+    need((d.format=="analytic_relief_v1"||extended)&&!bytes.empty()&&bytes.size()<=4096&&
          !bytes.starts_with("\xEF\xBB\xBF")&&bytes.find('\0')==std::string_view::npos);
     need(sha256(bytes)==d.sha256);
     Json x;
@@ -187,7 +189,7 @@ fgm::VolumeSampler prepare_analytic_relief(const fgm::VolumeDescriptor& d,std::s
     double known_feature=0;const auto p=primitive(x["primitive"],known_feature);const auto m=mask(x["mask"]);
     const double feature=number(x["feature_min"],0,128);need(feature>0&&feature<=known_feature);
     fields(x["rounding"],{"width"});const double width=number(x["rounding"]["width"],0,.5);need(width<=.1*feature);
-    const auto h=relief(x["relief"],feature);
+    const auto h=relief(x["relief"],feature,extended);
     return [p,m,width,h](const Point& point){
         need(std::ranges::all_of(point,[](double v){return std::isfinite(v)&&std::abs(v)<=512;}));
         const Point q{point[0]-p.center[0],point[1]-p.center[1],point[2]-p.center[2]};

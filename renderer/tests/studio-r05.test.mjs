@@ -2,7 +2,7 @@ import { serializePackage, identifyPackage, deriveSeed, preparePackage } from ".
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels, prepareReliefParallelTracer, sha256 } from "../studio/r05-view.mjs";
+import { verifyR05Observation, fitTreeOptical, opticalTreePackage, observedRay, observedColor, surfaceComparison, surfaceRecipe, surfaceCamera, intervalTracer, galleryPan, agentShapes, fitAgentPrototype, agentPrototypePackage, renderObservedBuffer, publishedPrototypes, marsMicroPoint, marsMicroRay, marsMicroLevels, renderMarsMicro, seatResearchRay, seatResearchFit, renderSeatResearch, buildSeatResearchBundle, openSeatResearchBundle, prepareSeatSectorResource, compileSeatAnalyticPacket, sampleAnalyticPacket, traceAnalyticPacket, analyticGpuCamera, admitAnalyticBundle, readAnalyticBundleBytes, renderAnalyticPacket, expandAnalyticDetail, analyticPacketFit, analyticMotifPartFloats, buildCurrentSeatBundle, prepareAnalyticReliefResource, compileRoundedAnalyticPacket, sampleRoundedAnalyticPacket, traceRoundedAnalyticPacket, deriveReliefSeeds, compileReliefAnalyticPacket, sampleReliefAnalyticPacket, traceReliefAnalyticPacket, deriveAnalyticReliefBundle, buildReliefSeatBundle, reliefPreviewRGB, analyticRasterSize, recoverReliefPixels, refineReliefPixels, prepareReliefParallelTracer, sha256, deriveExtendedReliefBundle } from "../studio/r05-view.mjs";
 
 const tile = [2, 3, 1];
 const counts = {common: 1, predicted_only: 1, observed_only: 1};
@@ -1582,4 +1582,38 @@ test("A8-D исследование: 6/8 октав, сохранение сем
   assert.equal(parts.length,4);assert.equal(await sha256(admitted.text),admitted.digest);
   console.log("STUDIO_A8D_EXTENDED_OCTAVE_RESEARCH",JSON.stringify({digest:admitted.digest,parts,checked,maxLattice32,pixel100,
     domain:{n4:640*32*2**3,n6:640*32*2**5,n8:640*32*2**7},seedPrefix:true}));
+});
+
+
+test("A8-D six-octave candidate is deterministic and preserves the original model seed",async()=>{
+  const source=await buildReliefSeatBundle(),old=await admitAnalyticBundle(source),raw=await deriveExtendedReliefBundle(source),next=await admitAnalyticBundle(raw);
+  assert.equal(raw,await deriveExtendedReliefBundle(source));assert.notEqual(next.digest,old.digest);
+  const a=JSON.parse(source),b=JSON.parse(raw),p=JSON.parse(a.package),q=JSON.parse(b.package);
+  assert.equal(q.model.seed,p.model.seed);assert.equal(q.generation.resources.parent,old.digest);
+  const aa=JSON.parse(a.appearance),bb=JSON.parse(b.appearance);
+  assert.equal(aa.seed,bb.seed);assert.deepEqual(aa.parts,bb.parts);assert.notEqual(aa.model,bb.model);
+  assert.deepEqual(old.packet.rounded.rounding,next.packet.rounded.rounding);
+  assert.deepEqual(old.packet.rounded.geometry.data,next.packet.rounded.geometry.data);
+  const w=next.packet.reliefData;assert.equal(w.length,64);
+  for(let j=0;j<4;j++){
+    assert.equal(w[j*16+7],6);assert.deepEqual(w.slice(j*16+8,j*16+12),old.packet.reliefData.slice(j*12+8,j*12+12));
+    assert.deepEqual(Array.from(w.slice(j*16+14,j*16+16)),[0,0]);
+    const d=q.model.volumes[q.model.contributions[j].field.program.nodes[0].source],x=JSON.parse(b.resources[d.sha256]);
+    assert.equal(d.format,"analytic_relief_v2");
+    const oracle=await prepareAnalyticReliefResource(d,b.resources[d.sha256]);
+    const center=x.primitive.center;
+    for(let i=0;i<24;i++){
+      const p=center.map((v,k)=>v+Math.sin(i+k*1.3));
+      const u=oracle(p),v=sampleReliefAnalyticPacket(next.packet,j,p);
+      assert.ok(Math.abs(u.value-v.value)<1e-5);
+      if(u.normal&&v.normal)assert.ok(Math.hypot(...u.normal.map((x,k)=>x-v.normal[k]))<1e-4);
+    }
+    await assert.rejects(()=>prepareAnalyticReliefResource({...d,format:"analytic_relief_v1"},b.resources[d.sha256]));
+    x.relief.unit=.25;x.relief.frequency=8;
+    const bad=canonical(x);await assert.rejects(()=>prepareAnalyticReliefResource({format:d.format,sha256:hash(bad)},bad));
+  }
+  await assert.rejects(()=>deriveExtendedReliefBundle(raw));
+  const trace=prepareReliefParallelTracer(next.packet,[0,0,-1]);
+  assert.deepEqual(trace([12,12,30]),traceReliefAnalyticPacket(next.packet,[12,12,30],[0,0,-1]));
+  console.log("STUDIO_A8D_EXTENDED_BUNDLE_PASS",JSON.stringify({old:old.digest,next:next.digest,words:w.length,seedPrefix:true}));
 });

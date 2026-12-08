@@ -78,7 +78,7 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
   return (async()=>{
     if(!['base','relief-rays','relief-frames'].includes(lane))throw Error('E_STUDIO_MATH_LANE');
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefEndpointReuseShader,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader,reliefPreviewRGB,reliefRecoveryShader,recoverReliefPixels,buildReliefSeatBundle,admitAnalyticBundle}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefEndpointReuseShader,extendedReliefShader,deriveExtendedReliefBundle,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader,reliefPreviewRGB,reliefRecoveryShader,recoverReliefPixels,buildReliefSeatBundle,admitAnalyticBundle}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -562,6 +562,15 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
           else if(old[i+3]!==next[i+3])changedUnknownWork++;
         }
         if(known===0||saved===0)throw Error("A8D_ENDPOINT_COVERAGE");
+        // Exercise the new 16-word layout with the same diagnostic solver.
+        const extended=(await admitAnalyticBundle(await deriveExtendedReliefBundle(await buildReliefSeatBundle()))).packet;
+        const extendedPipe=await makePipe(extendedReliefShader(reliefMotifRayShader));
+        const extendedRays=[];
+        for(let i=0;i<7;i++)for(let j=0;j<7;j++)extendedRays.push([[8+i*1.1,8+j*1.1,32],[0,0,-1]]);
+        const ext=await runRounded({geometry:extended.rounded.geometry,rounding:extended.rounded.rounding,reliefData:extended.reliefData},extendedRays,extendedPipe);
+        let extHits=0;for(let i=0;i<ext.length;i+=16)if(ext[i]===1)extHits++;
+        if(extHits===0)throw Error("A8D_EXTENDED_GPU_COVERAGE");
+        reliefGrid.extended={rays:extendedRays.length,hits:extHits};
         reliefGrid.endpointReuse={rays:pairedRays.length,known,newlyKnown,changedUnknownWork,oldWork,newWork,saved};
         console.log("STUDIO_A8D_ENDPOINT_REUSE_PASS",JSON.stringify(reliefGrid.endpointReuse));
         return {reliefGrid,adapter:adapter.info?.architecture};

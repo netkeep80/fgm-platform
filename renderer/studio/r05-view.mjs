@@ -1494,10 +1494,15 @@ function reliefDisplacement(q,h,cull=null,metrics=null){
   return {value,gradient};
 }
 export async function deriveReliefSeeds(seed,id,octaves){
-  seatNeed(seatDigest(seed)&&identifier(id)&&Number.isInteger(octaves)&&octaves>=0&&octaves<=4,"E_ANALYTIC_RELIEF");
+  return deriveReliefSeedPrefix(seed,id,octaves,4);
+}
+async function deriveReliefSeedPrefix(seed,id,octaves,maxOctaves){
+  seatNeed(seatDigest(seed)&&identifier(id)&&Number.isInteger(octaves)&&octaves>=0&&octaves<=maxOctaves,"E_ANALYTIC_RELIEF");
   return Promise.all(Array.from({length:octaves},async(_,k)=>parseInt((await sha256(seatCanonical(["fgm:relief:1",seed,id,"geometry",k]))).slice(0,8),16)));
 }
-function reliefGeometry(x){
+function reliefFormat(format){return format==="analytic_relief_v1"||format==="analytic_relief_v2";}
+function reliefGeometry(x,format="analytic_relief_v1"){
+  const extended=format==="analytic_relief_v2";
   const code="E_ANALYTIC_RELIEF",need=v=>seatNeed(v,code),fields=(v,k)=>seatFields(v,k,code);
   const number=(v,lo,hi)=>Number.isFinite(v)&&v>=lo&&v<=hi;
   const vec=(v,lo,hi)=>seatVector(v,n=>number(n,lo,hi));
@@ -1532,11 +1537,13 @@ function reliefGeometry(x){
     mask=1;offset=m.offset;width=m.width;normal=m.normal;
   }
   const h=x.relief;
+  need(!extended||h!==null);
   if(h!==null){
     fields(h,["anchor","unit","frequency","amplitude","decay","octaves","seeds"]);
     need(vec(h.anchor,-64,64)&&number(h.unit,.25,64)&&number(h.frequency,1,8)&&number(h.amplitude,0,.125)&&
-      number(h.decay,0,.25)&&h.decay>0&&Number.isInteger(h.octaves)&&h.octaves>=0&&h.octaves<=4&&
+      number(h.decay,0,.25)&&h.decay>0&&Number.isInteger(h.octaves)&&h.octaves>=(extended?5:0)&&h.octaves<=(extended?6:4)&&
       Array.isArray(h.seeds)&&h.seeds.length===h.octaves&&h.seeds.every(v=>Number.isInteger(v)&&number(v,0,4294967295)));
+    need(!extended||h.frequency/h.unit<=8);
     let A=0,a=h.amplitude;for(const seed of h.seeds){A+=a;a*=h.decay;}
     need(A<=.05*x.feature_min);
   }
@@ -1606,10 +1613,10 @@ function evaluateReliefGeometry(g,b,p,details=false,relief=null,cutoff=null,metr
 export async function prepareAnalyticReliefResource(descriptor,text){
   const code="E_ANALYTIC_RELIEF";
   seatFields(descriptor,["format","sha256"],code);
-  seatNeed(descriptor.format==="analytic_relief_v1"&&seatDigest(descriptor.sha256)&&typeof text==="string"&&encoder.encode(text).byteLength<=4096,code);
+  seatNeed(reliefFormat(descriptor.format)&&seatDigest(descriptor.sha256)&&typeof text==="string"&&encoder.encode(text).byteLength<=4096,code);
   const x=seatReadCanonical(text,code);
   seatNeed(await sha256(text)===descriptor.sha256,code);
-  const {geometry,rounding,relief}=reliefGeometry(x);
+  const {geometry,rounding,relief}=reliefGeometry(x,descriptor.format);
   // Snapshot closures use only private arrays, not returned mutable descriptors.
   return p=>evaluateReliefGeometry(geometry,rounding,p,false,relief);
 }
@@ -1632,7 +1639,7 @@ export async function openSeatResearchBundle(text){
   for(const name of volumeNames){
     const d=pkg.model.volumes[name];seatNeed(identifier(name),code);
     seatFields(d,["format","sha256"],code);
-    seatNeed((d.format==="axis_sector_v1"||!legacy&&d.format==="analytic_relief_v1")&&seatDigest(d.sha256),code);
+    seatNeed((d.format==="axis_sector_v1"||!legacy&&reliefFormat(d.format))&&seatDigest(d.sha256),code);
     seatNeed(!descriptors.has(d.sha256)||descriptors.get(d.sha256).format===d.format,code);
     descriptors.set(d.sha256,d);
   }
@@ -1657,13 +1664,13 @@ export async function openSeatResearchBundle(text){
   // Non-null relief belongs to one stable contribution. Verify its derived
   // seeds before admitting the model, not just the resource bytes.
   for(const name of volumeNames){
-    const d=pkg.model.volumes[name];if(d.format!=="analytic_relief_v1")continue;
+    const d=pkg.model.volumes[name];if(!reliefFormat(d.format))continue;
     const h=JSON.parse(b.resources[d.sha256]).relief;if(h===null)continue;
     const owners=pkg.model.contributions.filter(c=>c?.field?.program?.nodes?.some?.(n=>n?.op==="volume"&&n.source===name));
     seatNeed(owners.length===1,code);
     const owner=owners[0],p=owner.field.program;
     seatNeed(p.nodes.length===1&&p.root===p.nodes[0].id&&p.nodes[0].op==="volume",code);
-    seatNeed(seatCanonical(h.seeds)===seatCanonical(await deriveReliefSeeds(pkg.model.seed,owner.id,h.octaves)),code);
+    seatNeed(seatCanonical(h.seeds)===seatCanonical(await deriveReliefSeedPrefix(pkg.model.seed,owner.id,h.octaves,d.format==="analytic_relief_v2"?6:4)),code);
   }
   seatFields(a.parts,ids,code);
   seatNeed(seatVector(a.unobserved_rgb,x=>Number.isFinite(x)&&x>=0&&x<=255),code);
@@ -1714,9 +1721,12 @@ export async function compileReliefAnalyticPacket(text){
 }
 // 12 words: float32 anchor xyz, unit, frequency, amplitude, decay; uint32
 // octave count and four uint32 seeds. Seed bits are never converted to f32.
-const reliefWords=12;
-function packRelief(h){
-  const words=new Uint32Array(reliefWords),floats=new Float32Array(words.buffer);
+const reliefWords=12,extendedReliefWords=16;
+function reliefWordStride(words,n){
+  return words instanceof Uint32Array&&n>0?(words.length===n*reliefWords?reliefWords:words.length===n*extendedReliefWords?extendedReliefWords:0):0;
+}
+function packRelief(h,stride=reliefWords){
+  const words=new Uint32Array(stride),floats=new Float32Array(words.buffer);
   floats[3]=1;floats[4]=1;floats[6]=.25;
   if(h!==null){
     floats.set([...h.anchor,h.unit,h.frequency,h.amplitude,h.decay]);
@@ -1725,13 +1735,13 @@ function packRelief(h){
   }
   return words;
 }
-function unpackRelief(words,j){
-  seatNeed(words instanceof Uint32Array&&words.length%reliefWords===0&&Number.isInteger(j)&&j>=0&&j<words.length/reliefWords,"E_ANALYTIC_SUBSET");
-  const w=words.subarray(j*reliefWords,(j+1)*reliefWords);
+function unpackRelief(words,j,stride=reliefWords){
+  seatNeed(words instanceof Uint32Array&&(stride===reliefWords||stride===extendedReliefWords)&&words.length%stride===0&&Number.isInteger(j)&&j>=0&&j<words.length/stride,"E_ANALYTIC_SUBSET");
+  const w=words.subarray(j*stride,(j+1)*stride);
   const f=new Float32Array(w.buffer,w.byteOffset,7);
   const [x,y,z,unit,frequency,amplitude,decay]=f,n=w[7];
   seatNeed([x,y,z].every(v=>Number.isFinite(v)&&Math.abs(v)<=64)&&unit>=.25&&unit<=64&&frequency>=1&&frequency<=8&&
-    amplitude>=0&&amplitude<=.125&&decay>0&&decay<=.25&&n<=4&&w.subarray(8+n).every(v=>v===0),"E_ANALYTIC_SUBSET");
+    amplitude>=0&&amplitude<=.125&&decay>0&&decay<=.25&&n<=(stride===extendedReliefWords?6:4)&&(n<=4||frequency/unit<=8)&&w.subarray(8+n).every(v=>v===0),"E_ANALYTIC_SUBSET");
   return {anchor:[x,y,z],unit,frequency,amplitude,decay,octaves:n,seeds:Array.from(w.subarray(8,8+n))};
 }
 function reliefBounds(h,dir){
@@ -1747,6 +1757,7 @@ async function compileAnalyticFields(text,roundedMode){
   const bounded=v=>Number.isFinite(v)&&Math.abs(v)<=64;
   const positive=v=>Number.isFinite(v)&&v>=.25&&v<=64;
   const vec=(v,f)=>seatVector(v,f);
+  const reliefStride=Object.values(pkg.model.volumes).some(v=>v.format==="analytic_relief_v2")?extendedReliefWords:reliefWords;
   const ids=[],data=[],rounding=[],reliefData=[],usedVolumes=new Set(),motif=appearance.version===2;let hasRounded=false,hasRelief=false;
   for(const c of pkg.model.contributions){
     fields(c,["id","material","priority","field"]);
@@ -1771,9 +1782,9 @@ async function compileAnalyticFields(text,roundedMode){
       const v=read(p.root,"volume",["source"]);need(typeof v.source==="string"&&Object.hasOwn(pkg.model.volumes,v.source));
       usedVolumes.add(v.source);
       const d=pkg.model.volumes[v.source],s=JSON.parse(env.resources[d.sha256]);
-      if(d.format==="analytic_relief_v1"){
+      if(reliefFormat(d.format)){
         need(roundedMode&&(s.relief===null||roundedMode==="relief"||roundedMode==="viewer"));
-        const packed=reliefGeometry(s),g=packed.geometry;
+        const packed=reliefGeometry(s,d.format),g=packed.geometry;
         center=g.slice(0,3);kind=g[3];half=g.slice(4,7);[clip,ratio,sn,cs]=g.slice(7,11);
         round=packed.rounding;hasRounded=true;relief=packed.relief;hasRelief||=relief!==null;
         // Narrower numerical renderer profile, not a new resource schema.
@@ -1804,7 +1815,7 @@ async function compileAnalyticFields(text,roundedMode){
     need(used.size===nodes.size&&vec(center,bounded)&&vec(half,positive));
     const a=appearance.parts[c.id];
     need(vec(a.center,bounded)&&vec(a.scale,positive));
-    ids.push(c.id);rounding.push(...round);if(roundedMode==="relief"||roundedMode==="viewer")reliefData.push(...packRelief(relief));data.push(...center,kind,...half,clip,ratio,sn,cs,a.coefficients===null?0:1,
+    ids.push(c.id);rounding.push(...round);if(roundedMode==="relief"||roundedMode==="viewer")reliefData.push(...packRelief(relief,reliefStride));data.push(...center,kind,...half,clip,ratio,sn,cs,a.coefficients===null?0:1,
       ...a.center,0,...a.scale,0);
     const coeff=a.coefficients??[appearance.unobserved_rgb,...Array.from({length:6},()=>[0,0,0])];
     for(const rgb of coeff)data.push(...rgb,0);
@@ -1834,9 +1845,9 @@ export function sampleReliefAnalyticPacket(packet,part,p){
   const base=packet?.rounded?.geometry,stride=packetStride(base),b=packet?.rounded?.rounding,w=packet?.reliefData;
   seatNeed(base?.data instanceof Float32Array&&validStride(stride)&&Array.isArray(base.ids)&&
     base.data.length===base.ids.length*stride&&b instanceof Float32Array&&b.length===base.ids.length*8&&
-    w instanceof Uint32Array&&w.length===base.ids.length*reliefWords&&
+    reliefWordStride(w,base.ids.length)>0&&
     Number.isInteger(part)&&part>=0&&part<base.ids.length,"E_ANALYTIC_SUBSET");
-  return evaluateReliefGeometry(base.data.subarray(part*stride,part*stride+12),b.subarray(part*8,part*8+8),p,false,unpackRelief(w,part));
+  return evaluateReliefGeometry(base.data.subarray(part*stride,part*stride+12),b.subarray(part*8,part*8+8),p,false,unpackRelief(w,part,reliefWordStride(w,base.ids.length)));
 }
 // CPU diagnostic over the same f32 data; Core remains the geometry oracle.
 export function sampleAnalyticPacket(data,part,p,n,stride=analyticPartFloats){
@@ -1993,9 +2004,9 @@ export function traceRoundedAnalyticPacket(packet,o,d,options){
 }
 export function traceReliefAnalyticPacket(packet,o,d,options){
   const base=packet?.rounded?.geometry,w=packet?.reliefData;
-  if(!(w instanceof Uint32Array)||!Array.isArray(base?.ids)||w.length!==base.ids.length*reliefWords)return {status:"UNRESOLVED"};
+  if(!Array.isArray(base?.ids)||!reliefWordStride(w,base.ids.length))return {status:"UNRESOLVED"};
   let profiles;
-  try{profiles=base.ids.map((_,j)=>unpackRelief(w,j));}catch{return {status:"UNRESOLVED"};}
+  try{profiles=base.ids.map((_,j)=>unpackRelief(w,j,reliefWordStride(w,base.ids.length)));}catch{return {status:"UNRESOLVED"};}
   return traceDisplacedFields(packet.rounded,o,d,options,profiles);
 }
 // A frame consists of parallel rays through a single immutable model snapshot.
@@ -2004,13 +2015,13 @@ export function traceReliefAnalyticPacket(packet,o,d,options){
 export function prepareReliefParallelTracer(packet,d){
   const base=packet?.rounded?.geometry,w=packet?.reliefData,b=packet?.rounded?.rounding;
   const unknown=()=>({status:"UNRESOLVED"});
-  if(!(w instanceof Uint32Array)||!Array.isArray(base?.ids)||w.length!==base.ids.length*reliefWords||
+  if(!Array.isArray(base?.ids)||!reliefWordStride(w,base.ids.length)||
     !(base.data instanceof Float32Array)||!(b instanceof Float32Array)||!seatVector(d,Number.isFinite))return unknown;
   const mag=Math.hypot(...d);
   if(!Number.isFinite(mag)||mag<1e-6||mag>512)return unknown;
   const direction=d.slice(),dir=direction.map(x=>x/mag),ids=base.ids.slice();
   let profiles;
-  try{profiles=ids.map((_,j)=>unpackRelief(w,j));}catch{return unknown;}
+  try{profiles=ids.map((_,j)=>unpackRelief(w,j,reliefWordStride(w,ids.length)));}catch{return unknown;}
   const rounded={geometry:{...base,ids,data:base.data.slice()},rounding:b.slice()};
   const bounds=profiles.map(h=>reliefBounds(h,dir));
   return (o,options)=>traceDisplacedFields(rounded,o,direction,options,profiles,bounds);
@@ -2764,6 +2775,21 @@ const reliefFrameEntry=roundedAnalyticFrameShader.slice(roundedAnalyticFrameShad
   }`);
 export const reliefAnalyticFrameShader=reliefAnalyticRayShader+reliefFrameEntry;
 export const reliefMotifFrameShader=reliefMotifRayShader+reliefFrameEntry;
+// The extended packet has four vec4u; the first 12 words remain identical.
+// Keep the original kernel and 12-word shader for v1.
+export function extendedReliefShader(code){
+  const rules=[
+    ["struct RnProfile { a:vec4u, b:vec4u, seeds:vec4u }",
+     "struct RnProfile { a:vec4u, b:vec4u, seeds:vec4u, extra:vec4u }\nfn rnSeed(h:RnProfile,k:u32)->u32{if(k<4u){return h.seeds[k];}return h.extra[k-4u];}"],
+    ["||h.b.w>4u){return false;}","||h.b.w>6u||(h.b.w>4u&&b.x/a.w>8.0)){return false;}"],
+    ["  var seeds=h.seeds;\n  for(var i=h.b.w;i<4u;i++){if(seeds[i]!=0u){return false;}}",
+     "  for(var i=h.b.w;i<8u;i++){if(rnSeed(h,i)!=0u){return false;}}"],
+    ["var v=vec4f(0);var seeds=h.seeds;","var v=vec4f(0);"],
+    ["rnNoise((q-a.xyz)*f,seeds[k])","rnNoise((q-a.xyz)*f,rnSeed(h,k))"]
+  ];
+  for(const [from,to] of rules){seatNeed(code.split(from).length===2,"E_ANALYTIC_EXTENDED_SHADER");code=code.replace(from,to);}
+  return code;
+}
 // Preserve status separately from color in the internal render texture. The
 // final canvas is opaque; unresolved amber remains visible after recovery.
 export function reliefRecoveryShader(code){
@@ -2911,14 +2937,15 @@ export async function createAnalyticGalleryGpu(canvas,packet,onLoss,viewport=nul
   seatNeed(validStride(stride),"E_ANALYTIC_SUBSET");
   const hasRelief=packet.rounded!==undefined;
   if(rounded.geometry)seatNeed(rounded.rounding instanceof Float32Array&&rounded.rounding.length===base.data.length/stride*8,"E_ANALYTIC_SUBSET");
+  const reliefStride=hasRelief?reliefWordStride(packet.reliefData,base.ids.length):0;
   if(hasRelief){
-    seatNeed(packet.reliefData instanceof Uint32Array&&packet.reliefData.length===base.ids.length*reliefWords,"E_ANALYTIC_SUBSET");
-    base.ids.forEach((_,i)=>unpackRelief(packet.reliefData,i));
+    seatNeed(reliefStride>0,"E_ANALYTIC_SUBSET");
+    base.ids.forEach((_,i)=>unpackRelief(packet.reliefData,i,reliefStride));
   }
   const relief=hasRelief?packet.reliefData.slice():null;
   const rounding=hasRelief||activeRounding(rounded)?rounded.rounding.slice():null;
   const motif=stride===analyticMotifPartFloats;
-  const shader=hasRelief?(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):
+  const shader=hasRelief?(reliefStride===extendedReliefWords?extendedReliefShader(motif?reliefMotifFrameShader:reliefAnalyticFrameShader):(motif?reliefMotifFrameShader:reliefAnalyticFrameShader)):
     rounding?(motif?roundedMotifFrameShader:roundedAnalyticFrameShader):(motif?analyticMotifFrameShader:analyticFrameShader);
   const cameraPacket=hasRelief?{rounded:{geometry:snapshot,rounding},reliefData:relief}:snapshot;
   return createGalleryGpu(canvas,hasRelief?reliefInteractiveShader(reliefRecoveryShader(shader)):shader,camera=>analyticGpuCamera(cameraPacket,camera),onLoss,snapshot.data,3,rounding,relief,viewport,hasRelief?(pixels,rowBytes,width,height,params,cancelled)=>refineReliefPixels(cameraPacket,pixels,rowBytes,width,height,params,{cancelled}):null,hasRelief?analyticNavigationShader(motif?analyticMotifFrameShader:analyticFrameShader):null);
@@ -2933,7 +2960,7 @@ export function analyticPacketFit(packet){
   for(let k=0;k<data.length;k+=stride){
     const half=Array.from(data.subarray(k+4,k+7));
     if(packet.reliefData){
-      const {A}=reliefBounds(unpackRelief(packet.reliefData,k/stride),[1,0,0]);
+      const {A}=reliefBounds(unpackRelief(packet.reliefData,k/stride,reliefWordStride(packet.reliefData,base.ids.length)),[1,0,0]);
       const kind=data[k+3],m=Math.min(half[0],half[1]);
       for(let i=0;i<3;i++)half[i]+=kind===3&&i<2?half[i]*A/m:A;
     }
@@ -3123,6 +3150,32 @@ export async function deriveAnalyticReliefBundle(source){
   app.model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
   app.seed=await sha256(seatCanonical(["fgm:seed:1",{generation:pkg.generation,purpose:"surface"}]));
   b.package=seatCanonical(pkg);b.appearance=seatCanonical(app);b.appearance_sha256=await sha256(b.appearance);
+  const text=seatCanonical(b);await admitAnalyticBundle(text);return text;
+}
+// Extension is a distinct immutable candidate, not an automatic replacement.
+// C04 permits preserving the chosen model seed across a new recipe.
+export async function deriveExtendedReliefBundle(source){
+  const base=await admitAnalyticBundle(source),code="E_ANALYTIC_RELIEF_EXTEND";
+  seatNeed(base.packet.rounded&&reliefWordStride(base.packet.reliefData,base.packet.rounded.geometry.ids.length)===reliefWords,code);
+  const b=JSON.parse(source),pkg=JSON.parse(b.package),app=JSON.parse(b.appearance),resources={};
+  const volumes={};
+  for(const c of pkg.model.contributions){
+    const nodes=c.field.program.nodes;
+    seatNeed(nodes.length===1&&nodes[0].op==="volume",code);
+    const name=nodes[0].source,d=pkg.model.volumes[name];
+    seatNeed(d?.format==="analytic_relief_v1"&&!Object.hasOwn(volumes,name),code);
+    const x=JSON.parse(b.resources[d.sha256]);
+    seatNeed(x.relief?.octaves===4&&x.relief.frequency/x.relief.unit<=8,code);
+    const seeds=await deriveReliefSeedPrefix(pkg.model.seed,c.id,6,6);
+    seatNeed(seatCanonical(seeds.slice(0,4))===seatCanonical(x.relief.seeds),code);
+    x.relief.octaves=6;x.relief.seeds=seeds;
+    const raw=seatCanonical(x),digest=await sha256(raw);
+    volumes[name]={format:"analytic_relief_v2",sha256:digest};resources[digest]=raw;
+  }
+  seatNeed(Object.keys(volumes).length===Object.keys(pkg.model.volumes).length,code);
+  pkg.model.volumes=volumes;pkg.generation={algorithm:"analytic_relief_extend",version:"1.0.0",parameters:{octaves:6},resources:{parent:base.digest}};
+  app.model=await sha256(seatCanonical(["fgm:model:1",{format:pkg.format,interpreter:pkg.interpreter,model:pkg.model}]));
+  b.package=seatCanonical(pkg);b.resources=resources;b.appearance=seatCanonical(app);b.appearance_sha256=await sha256(b.appearance);
   const text=seatCanonical(b);await admitAnalyticBundle(text);return text;
 }
 export const reliefSeatRevision="mars27_relief_a8";
