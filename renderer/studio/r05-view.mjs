@@ -2691,8 +2691,38 @@ struct RrValue {`);
   let a=parts[j];let v=rrEval(a,roundingParts[j],q.p.xyz-a.v[0].xyz,hp);`);
   return code;
 }
-export const reliefAnalyticRayShader=withReliefShader(roundedAnalyticRayShader);
-export const reliefMotifRayShader=withReliefShader(roundedMotifRayShader);
+// A8-D: two full endpoint values from the previous visited interval.
+// Scoped to one rrSearch invocation (one primitive, ray and relief profile).
+// A bounded midpoint may be only a prefix bound, so it is NEVER cached.
+export function reliefEndpointReuseShader(code,enabled=true){
+  const changes=[
+    ["  stack[0]=vec2f(span.lo,span.hi);",
+     "  stack[0]=vec2f(span.lo,span.hi);\n  var cachedLo=-1.0;var cachedHi=-1.0;\n  var cachedA:RrValue;var cachedZ:RrValue;"],
+    ["    if((*work)+2u>limit){return rrUnknown();}\n    var A=rrEval(a,r,q0+lo*dir,hp);var Z=rrEval(a,r,q0+hi*dir,hp);(*work)+=2u;",
+     `    var A:RrValue;var Z:RrValue;
+    if(lo==cachedLo){A=cachedA;}
+    else if(lo==cachedHi){A=cachedZ;}
+    else{
+      if((*work)>=limit){return rrUnknown();}
+      A=rrEval(a,r,q0+lo*dir,hp);(*work)++;
+    }
+    if(hi==cachedLo){Z=cachedA;}
+    else if(hi==cachedHi){Z=cachedZ;}
+    else{
+      if((*work)>=limit){return rrUnknown();}
+      Z=rrEval(a,r,q0+hi*dir,hp);(*work)++;
+    }
+    cachedLo=lo;cachedHi=hi;cachedA=A;cachedZ=Z;`]
+  ];
+  for(const [old,next] of changes){
+    const from=enabled?old:next,to=enabled?next:old;
+    seatNeed(code.split(from).length===2,"E_ANALYTIC_ENDPOINT_SHADER");
+    code=code.replace(from,to);
+  }
+  return code;
+}
+export const reliefAnalyticRayShader=reliefEndpointReuseShader(withReliefShader(roundedAnalyticRayShader));
+export const reliefMotifRayShader=reliefEndpointReuseShader(withReliefShader(roundedMotifRayShader));
 
 // Reuse the exact diagnostic ray kernel and the common frame/present entry.
 export const roundedAnalyticFrameShader=roundedAnalyticRayShader+

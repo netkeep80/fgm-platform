@@ -78,7 +78,7 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
   return (async()=>{
     if(!['base','relief-rays','relief-frames'].includes(lane))throw Error('E_STUDIO_MATH_LANE');
     const {buildSeatResearchBundle,compileSeatAnalyticPacket,traceAnalyticPacket,
-      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader,reliefPreviewRGB,reliefRecoveryShader,recoverReliefPixels,buildReliefSeatBundle,admitAnalyticBundle}=await import("/r05-view.mjs");
+      analyticRayShader,analyticFrameShader,analyticGpuCamera,surfaceCamera,seatResearchFit,analyticPacketFit,analyticMotifRayShader,traceRoundedAnalyticPacket,sampleRoundedAnalyticPacket,roundedAnalyticRayShader,roundedMotifRayShader,roundedAnalyticFrameShader,roundedMotifFrameShader,traceReliefAnalyticPacket,sampleReliefAnalyticPacket,reliefEndpointReuseShader,reliefAnalyticRayShader,reliefMotifRayShader,reliefAnalyticFrameShader,reliefMotifFrameShader,reliefPreviewRGB,reliefRecoveryShader,recoverReliefPixels,buildReliefSeatBundle,admitAnalyticBundle}=await import("/r05-view.mjs");
     const base=await compileSeatAnalyticPacket(await buildSeatResearchBundle());
     const alternate={ids:base.ids,data:base.data.slice()},k=base.ids.indexOf("upright")*48;
     alternate.data.set([10,11,14,3,4.5,6.25,8,0,.5,1,0,1],k);alternate.data[k+20]+=3;
@@ -540,6 +540,30 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
           prefixChecked+=rays.length;
         }
         reliefGrid.adaptivePrefix={checked:prefixChecked,exact:true,referenceSorting:true};
+        // Actual paired GPU records, same device, same field and camera rays.
+        // The only difference is the cache of FULL endpoint evaluations.
+        const uncached=await makePipe(reliefEndpointReuseShader(reliefMotifRayShader,false));
+        const pairedPacket=withNoise(mr);
+        const pairedRays=[...motifRays.filter((_,i)=>i%5===0),...prefixRays,
+          ...prefixRays.filter((_,i)=>i%5===0).map(([o,d])=>[o,d,32])];
+        let saved=0,oldWork=0,newWork=0,known=0,newlyKnown=0,changedUnknownWork=0;
+        const old=await runRounded(pairedPacket,pairedRays,uncached);
+        const next=await runRounded(pairedPacket,pairedRays,reliefMotifPipe);
+        for(let i=0;i<old.length;i+=16){
+          // A budget-exhausted reference may stop before the new path.
+          // Compare work only for completed paths or both unresolved paths.
+          if(old[i]!==2){
+            known++;
+            for(let j=0;j<16;j++)if(j!==3&&old[i+j]!==next[i+j])
+              throw Error("A8D_ENDPOINT_PARITY "+JSON.stringify({i:i/16,j,old:old[i+j],next:next[i+j]}));
+            if(next[i+3]>old[i+3])throw Error("A8D_ENDPOINT_WORK");
+            oldWork+=old[i+3];newWork+=next[i+3];saved+=old[i+3]-next[i+3];
+          }else if(next[i]!==2)newlyKnown++;
+          else if(old[i+3]!==next[i+3])changedUnknownWork++;
+        }
+        if(known===0||saved===0)throw Error("A8D_ENDPOINT_COVERAGE");
+        reliefGrid.endpointReuse={rays:pairedRays.length,known,newlyKnown,changedUnknownWork,oldWork,newWork,saved};
+        console.log("STUDIO_A8D_ENDPOINT_REUSE_PASS",JSON.stringify(reliefGrid.endpointReuse));
         return {reliefGrid,adapter:adapter.info?.architecture};
         }
         const reliefGrid={};
