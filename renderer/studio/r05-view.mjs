@@ -1998,7 +1998,24 @@ export function traceReliefAnalyticPacket(packet,o,d,options){
   try{profiles=base.ids.map((_,j)=>unpackRelief(w,j));}catch{return {status:"UNRESOLVED"};}
   return traceDisplacedFields(packet.rounded,o,d,options,profiles);
 }
-function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}={},profiles){
+// A frame consists of parallel rays through a single immutable model snapshot.
+// Prepare only ray-independent quantities, with the same arithmetic as the
+// single-ray reference. No global cache or cached ray result.
+export function prepareReliefParallelTracer(packet,d){
+  const base=packet?.rounded?.geometry,w=packet?.reliefData,b=packet?.rounded?.rounding;
+  const unknown=()=>({status:"UNRESOLVED"});
+  if(!(w instanceof Uint32Array)||!Array.isArray(base?.ids)||w.length!==base.ids.length*reliefWords||
+    !(base.data instanceof Float32Array)||!(b instanceof Float32Array)||!seatVector(d,Number.isFinite))return unknown;
+  const mag=Math.hypot(...d);
+  if(!Number.isFinite(mag)||mag<1e-6||mag>512)return unknown;
+  const direction=d.slice(),dir=direction.map(x=>x/mag),ids=base.ids.slice();
+  let profiles;
+  try{profiles=ids.map((_,j)=>unpackRelief(w,j));}catch{return unknown;}
+  const rounded={geometry:{...base,ids,data:base.data.slice()},rounding:b.slice()};
+  const bounds=profiles.map(h=>reliefBounds(h,dir));
+  return (o,options)=>traceDisplacedFields(rounded,o,direction,options,profiles,bounds);
+}
+function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}={},profiles,preparedBounds){
   const unknown=()=>({status:"UNRESOLVED"}),miss=()=>({status:"MISS"});
   const base=packet?.geometry,data=base?.data,ids=base?.ids,b=packet?.rounding,stride=packetStride(base);
   const vec=v=>seatVector(v,Number.isFinite),dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0);
@@ -2019,7 +2036,7 @@ function traceDisplacedFields(packet,o,d,{budget=256,adaptive=true,metrics=null}
       g.slice(4,7).some(x=>x<.25||x>64)||r[0]<0||r[0]>.5||
       ![0,1].includes(r[1])||r[3]<=0||kind===2&&(g[7]<=0||g[7]>g[4]||g[4]!==g[5]||g[4]!==g[6])||
       kind===3&&(g[8]<=0||g[8]>=1))return finish(unknown());
-    const relief=profiles?.[j]??null,{A,D,H}=relief?reliefBounds(relief,dir):{A:0,D:0,H:0};
+    const relief=profiles?.[j]??null,{A,D,H}=preparedBounds?.[j]??(relief?reliefBounds(relief,dir):{A:0,D:0,H:0});
     const scale=kind===3?A/Math.min(g[4],g[5]):0;
     const half=[g[4]+(kind===3?g[4]*scale:A),g[5]+(kind===3?g[5]*scale:A),(kind===2?g[7]:g[6])+A],q=o.map((x,i)=>x-g[i]);
     let lo=0,hi=2048;
@@ -2794,6 +2811,7 @@ function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,s
     Number.isInteger(subpixelLimit)&&subpixelLimit>=0&&subpixelLimit<=(complete?width*height:2048)&&
     Number.isInteger(edgeLimit)&&edgeLimit>=0&&edgeLimit<=1024,"E_ANALYTIC_RECOVERY");
   const f=Math.fround,d=Array.from(params.subarray(12,15)),clamp=new Uint8ClampedArray(3);
+  const trace=prepareReliefParallelTracer(packet,d);
   const counts={initial:0,retried:0,resolved:0,hit:0,miss:0,subpixelRetried:0,subpixelRays:0,sampled:0,mixed:0,remaining:0,edgeRetried:0,edgeRays:0,edgeSampled:0,edgeMixed:0};
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     if((x&63)===0)yield;
@@ -2803,7 +2821,7 @@ function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,s
     if(counts.retried>=limit)continue;
     counts.retried++;yield;
     const o=[0,1,2].map(j=>f(f(params[j]+f(x*params[4+j]))+f(y*params[8+j])));
-    const v=traceReliefAnalyticPacket(packet,o,d);
+    const v=trace(o);
     if(v.status==="UNRESOLVED")continue;
     clamp.set(v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40]);
     pixels.set(clamp,i);pixels[i+3]=v.status==="HIT"?255:64;counts.resolved++;counts[v.status==="HIT"?"hit":"miss"]++;
@@ -2820,7 +2838,7 @@ function* reliefRecoverySteps(packet,pixels,rowBytes,width,height,params,limit,s
     const sum=[0,0,0];let hits=0,allResolved=true;
     for(const dy of [-.25,.25])for(const dx of [-.25,.25]){
       const o=[0,1,2].map(j=>params[j]+(x+dx)*params[4+j]+(y+dy)*params[8+j]);
-      const v=traceReliefAnalyticPacket(packet,o,d);
+      const v=trace(o);
       if(v.status==="UNRESOLVED"){allResolved=false;continue;}
       const rgb=v.status==="HIT"?reliefPreviewRGB(v.rgb,v.n,v.inferred):[18,27,40];
       if(v.status==="HIT")hits++;
