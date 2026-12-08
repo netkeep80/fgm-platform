@@ -2756,7 +2756,9 @@ u6Node("project-apply").addEventListener("click",()=>{
   }
   async function drawGpu(token,detail,cancelled){
     if(gpuBusy)return;
-    gpuBusy=true;const generation=gpuGeneration,research=Boolean(entry.research);
+    gpuBusy=true;const generation=gpuGeneration,research=Boolean(entry.research),item=entry;
+    const sessionCancelled=()=>generation!==gpuGeneration||entry!==item||!gpuMode()||!autoGpu()||$("model-gallery").hidden;
+    let renderCancelled=cancelled;
     const note=research?researchDescription()+".":experimentNote;
     detail.hidden=false;exportState();
     detail.textContent=note;
@@ -2776,24 +2778,30 @@ u6Node("project-apply").addEventListener("click",()=>{
         if(generation!==gpuGeneration||!gpuMode()||!autoGpu()||$("model-gallery").hidden){created.dispose();return;}
         gpu=created;
       }
-      if(cancelled())return;
-      const result=await gpu.render({yaw,pitch,zoom,pan,preview:previewPending,cancelled});
-      if(cancelled()||result.cancelled)return;
+      if(cancelled()||sessionCancelled())return;
+      // Coalesce rapid camera input: a completed preview of this same model
+      // may be presented even if another camera epoch is already requested.
+      // Never publish a superseded final frame or a different model/session.
+      const camera={yaw,pitch,zoom,pan:pan.slice()},preview=previewPending;
+      renderCancelled=()=>sessionCancelled()||(!preview&&cancelled());
+      const result=await gpu.render({...camera,preview,cancelled:renderCancelled});
+      if(renderCancelled()||result.cancelled)return;
+      gpuCanvas.dataset.renderEpoch=String(token);
       gpuCanvas.hidden=false;canvas.hidden=true;
       gpuCanvas.dataset.state=result.preview?"PREVIEW":"READY";gpuCanvas.dataset.stage=result.preview?"preview":"ready";delete gpuCanvas.dataset.error;gpuCanvas.dataset.mode=mode;gpuCanvas.dataset.backend="webgpu";gpuCanvas.dataset.revision=entry.prototype.revision;
       if(research)delete gpuCanvas.dataset.detail;else gpuCanvas.dataset.detail=String(result.levels);
-      gpuCanvas.dataset.zoom=String(zoom);gpuCanvas.dataset.uniformBytes=String(result.uniformBytes);
+      gpuCanvas.dataset.zoom=String(camera.zoom);gpuCanvas.dataset.uniformBytes=String(result.uniformBytes);
       gpuCanvas.dataset.ms=String(result.ms);if(result.recovery)gpuCanvas.dataset.recovery=JSON.stringify(result.recovery);else delete gpuCanvas.dataset.recovery;gpuCanvas.dataset.raster=result.width+"×"+result.height;
       if(result.preview)gpuCanvas.dataset.previewFrame=String(Number(gpuCanvas.dataset.previewFrame||0)+1);
       else gpuCanvas.dataset.frame=String(Number(gpuCanvas.dataset.frame||0)+1);
-      $("gallery-zoom").textContent=Number(zoom.toFixed(2))+"×";$("gallery-comparison-labels").hidden=true;
+      $("gallery-zoom").textContent=Number(camera.zoom.toFixed(2))+"×";$("gallery-comparison-labels").hidden=true;
       const adapter=gpu.adapter;
       detail.textContent=note+(result.preview?" Предварительный кадр; серые области ещё не вычислены.":result.recovery?" Повторная трассировка CPU: "+result.recovery.resolved+"; субпиксельных оценок: "+result.recovery.sampled+"; сглаженных граничных пикселей: "+result.recovery.edgeSampled+"; неразрешённых пикселей: "+result.recovery.remaining+".":"")+(result.preview?"":" Янтарный цвет — неопределённость.")+(research?" Цвет непросмотренных поверхностей определяется профилем.":"");
       renderInfo.textContent="WebGPU · "+(adapter.fallback?"программный адаптер":(adapter.vendor||"адаптер"))+
         (research?" · аналитическая трассировка":" · уровень "+result.levels+"/3")+" · "+result.width+"×"+result.height+" · "+result.ms.toFixed(1)+" мс";
-      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",raster:[result.width,result.height],recovery:result.recovery,recovery_ms:result.recoveryMs,frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
+      if(research)$("gallery-metrics").textContent=JSON.stringify({revision:entry.prototype.revision,bundle:entry.admitted.digest,model:researchGeometry().model,appearance:researchGeometry().appearance,rounded:Boolean(entry.admitted.packet.geometry||entry.admitted.packet.rounded),relief:Boolean(entry.admitted.packet.reliefData),backend:"webgpu",quality:result.preview?"preview":"final",camera_epoch:token,raster:[result.width,result.height],recovery:result.recovery,recovery_ms:result.recoveryMs,frame_ms:result.ms,uniform_bytes:result.uniformBytes},null,2);
     }catch(error){
-      if(!cancelled()){
+      if(!renderCancelled()&&!sessionCancelled()){
         gpuFallback(error.message);
       }
     }finally{
@@ -2840,8 +2848,10 @@ u6Node("project-apply").addEventListener("click",()=>{
     $("gallery-comparison-labels").hidden=mode!=="compare";
   }
   function schedule(interactive=false){
-    clearIdle();previewPending=Boolean(interactive&&reliefMode());frameEpoch++;queueDraw();
-    if(previewPending){const settle=()=>{idleTimer=null;if(drag){idleTimer=setTimeout(settle,180);return;}previewPending=false;frameEpoch++;queueDraw();};idleTimer=setTimeout(settle,180);}
+    clearIdle();previewPending=Boolean(interactive&&reliefMode());
+    const request=()=>{frameEpoch++;gpuCanvas.dataset.requestedEpoch=String(frameEpoch);queueDraw();};
+    request();
+    if(previewPending){const settle=()=>{idleTimer=null;if(drag){idleTimer=setTimeout(settle,180);return;}previewPending=false;request();};idleTimer=setTimeout(settle,180);}
   }
   function resetView(){yaw=Math.PI/4;pitch=Math.asin(1/Math.sqrt(3));zoom=1;pan=[0,0,0];mode="3d";schedule()}
   function neutral(){
