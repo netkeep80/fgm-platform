@@ -56,3 +56,11 @@ relations:
     target:
       kind: artifact
       path: scripts/run-repoguard.mjs
+  - predicates: [ verified_by ]
+    target:
+      kind: artifact
+      path: "renderer/tests/studio-gpu-witness.mjs"
+  - predicates: [ verified_by ]
+    target:
+      kind: artifact
+      path: "renderer/tests/studio-gpu-math.browser.mjs"
