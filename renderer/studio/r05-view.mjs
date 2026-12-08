@@ -2333,9 +2333,9 @@ fn rrMax(f:array<f32,6>,n:u32)->f32{
 }
 fn rrTau(f:array<f32,6>,n:u32,w:f32)->f32{
   var v=f;let m=rrMax(f,n);
-  var active=0u;
-  for(var i=0u;i<n;i++){v[i]-=m;if(v[i]>=-w-0.000001){active++;}}
-  if(active==1u){return m-w;}
+  var eligibleCount=0u;
+  for(var i=0u;i<n;i++){v[i]-=m;if(v[i]>=-w-0.000001){eligibleCount++;}}
+  if(eligibleCount==1u){return m-w;}
   for(var i=1u;i<n;i++){
     let x=v[i];var j=i;
     loop{if(j==0u){break;}if(v[j-1u]>=x){break;}v[j]=v[j-1u];j--;}

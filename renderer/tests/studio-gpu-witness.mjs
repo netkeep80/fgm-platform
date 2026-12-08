@@ -522,7 +522,7 @@ export const witnessAnalyticRays=({detailText,motifText,lane})=>{
           throw Error("A8D_PREFIX_SHADER_CONTRACT");
         // Compare both optimizations against the independent full-evaluation
         // sorting variant, preserving the existing ray witness and pipeline count.
-        const tauFast="  if(active==1u){return m-w;}";
+        const tauFast="  if(eligibleCount==1u){return m-w;}";
         const fullCode=code=>{
           if(code.split(tauFast).length!==2)throw Error("A8D_TAU_SHADER_CONTRACT");
           return code.replace(boundedCall,"rrEval(a,r,q0+mid*dir,hp)").replace(tauFast,"");
