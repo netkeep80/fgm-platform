@@ -1499,3 +1499,87 @@ test("A8-D исследование: полная и усечённая геом
   assert.equal(admitted.digest,await sha256(admitted.text));
   console.log("STUDIO_A8D_SCALE_RESEARCH",JSON.stringify({digest:admitted.digest,extent,scales,views}));
 });
+
+
+test("A8-D исследование: 6/8 октав, сохранение семян, локальные корни частей",async()=>{
+  const admitted=await admitAnalyticBundle(await buildReliefSeatBundle()),packet=admitted.packet;
+  const pkg=JSON.parse(JSON.parse(admitted.text).package),base=packet.rounded.geometry,stride=base.data.length/base.ids.length;
+  const dot=(a,b)=>a.reduce((s,x,i)=>s+x*b[i],0),norm=x=>Math.hypot(...x),sub=(a,b)=>a.map((v,i)=>v-b[i]);
+  const hash=(x,y,z,seed)=>{
+    const mask=0xffffffffn;
+    let h=(BigInt(seed)^(BigInt(x)*0x9e3779b9n)^(BigInt(y)*0x85ebca6bn)^(BigInt(z)*0xc2b2ae35n))&mask;
+    h=((h^(h>>16n))*0x7feb352dn)&mask;h=((h^(h>>15n))*0x846ca68bn)&mask;
+    return Number((h^(h>>16n))&mask);
+  };
+  function noise(p,seed){
+    const c=p.map(Math.floor),t=p.map((v,i)=>v-c[i]),u=t.map(v=>v*v*(3-2*v)),du=t.map(v=>6*v*(1-v));
+    let value=0;const g=[0,0,0];
+    for(let k=0;k<8;k++){
+      const b=[k&1,(k>>1)&1,(k>>2)&1],w=b.map((x,i)=>x?u[i]:1-u[i]);
+      const a=2*(hash(...c.map((x,i)=>x+b[i]),seed)>>>8)/16777215-1;
+      value+=a*w[0]*w[1]*w[2];
+      for(let i=0;i<3;i++)g[i]+=a*(b[i]?du[i]:-du[i])*w[(i+1)%3]*w[(i+2)%3];
+    }
+    return {value,g};
+  }
+  const {shapes}=analyticPacketFit(packet),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+  for(const g of shapes)for(let i=0;i<3;i++){lo[i]=Math.min(lo[i],g.center[i]-g.half[i]);hi[i]=Math.max(hi[i],g.center[i]+g.half[i]);}
+  const extent=norm(sub(hi,lo)),pixel100=extent/(630*.82*100),parts=[];
+  let checked=0,maxLattice32=0;
+  for(let j=0;j<base.ids.length;j++){
+    const g=base.data.subarray(j*stride,j*stride+12),center=Array.from(g.subarray(0,3)),kind=g[3];
+    const words=packet.reliefData.subarray(j*12,j*12+12),f=new Float32Array(words.buffer,words.byteOffset,7);
+    const anchor=Array.from(f.subarray(0,3)),unit=f[3],frequency=f[4],amp=f[5],decay=f[6];
+    const seeds=await Promise.all(Array.from({length:8},async(_,k)=>parseInt((await sha256(JSON.stringify(["fgm:relief:1",pkg.model.seed,base.ids[j],"geometry",k]))).slice(0,8),16)));
+    assert.deepEqual(seeds.slice(0,4),Array.from(words.subarray(8,12)));
+    const b=packet.rounded.rounding.subarray(j*8,j*8+8),mn=Array.from(b.subarray(4,7));
+    const tailBound=n=>amp*decay**4*(1-decay**(n-4))/(1-decay);
+    const gradBound=n=>3*Math.sqrt(3)*amp*frequency/unit*(2*decay)**4*(1-(2*decay)**(n-4))/(1-2*decay);
+    function extended(p,n){
+      const old=sampleReliefAnalyticPacket(packet,j,p),q=sub(p,center);
+      if(n===4)return old;
+      let v=0;const grad=[0,0,0],f32=Math.fround;
+      for(let k=4;k<n;k++){
+        const a=amp*decay**k,f=frequency/unit*2**k,coords=q.map((v,i)=>(v-anchor[i])*f);
+        const approx=p.map((v,i)=>f32(f32(f32(f32(v)-center[i])-anchor[i])*f32(f32(frequency/unit)*2**k)));
+        maxLattice32=Math.max(maxLattice32,...coords.map((v,i)=>Math.abs(v-approx[i])));
+        const z=noise(coords,seeds[k]);v+=a*z.value;for(let i=0;i<3;i++)grad[i]+=a*f*z.g[i];
+      }
+      assert.ok(Math.abs(v)<=tailBound(n)+1e-12,"field tail");assert.ok(norm(grad)<=gradBound(n)+1e-12,"gradient tail");checked++;
+      const u=b[1]===0?1:Math.max(0,Math.min(1,(dot(q,mn)-b[2])/b[3])),m=u*u*(3-2*u);
+      const dm=mn.map(x=>x*(b[1]===0?0:6*u*(1-u)/b[3]));
+      const gradient=old.gradient&&old.gradient.map((x,i)=>x-m*grad[i]-v*dm[i]);
+      return {value:old.value-m*v,gradient,normal:gradient&&gradient.map(x=>x/norm(gradient))};
+    }
+    // Isolated regular patch of each actual part; not scene visibility.
+    const d=kind===2?[0,0,-1]:kind===3?[1,0,0]:[-1,0,0];
+    const face=kind===2?[0,0,g[7]]:kind===3?[-g[4],0,0]:[g[4],0,0];
+    const stats={6:{maxDepth:0,maxDepthPixels100:0,maxNormal:0,maxTail:0},8:{maxDepth:0,maxDepthPixels100:0,maxNormal:0,maxTail:0}};
+    let accepted=0,skipped=0;
+    for(let u=-2;u<=2;u++)for(let v=-2;v<=2;v++){
+      const offset=kind===2?[u*.13,v*.13,0]:[0,u*.13,v*.13],p=t=>center.map((x,i)=>x+face[i]+offset[i]+t*d[i]);
+      const fields=[4,6,8].map(n=>t=>extended(p(t),n));
+      function root(F){
+        let l=-.25,r=.25;
+        if(!(F(l).value>0&&F(r).value<0))return null;
+        for(let k=0;k<=8;k++){const a=F(l+(r-l)*k/8);if(!a.gradient||dot(a.gradient,d)>=-.1)return null;}
+        for(let k=0;k<32;k++){const mid=(l+r)/2;if(F(mid).value>0)l=mid;else r=mid;}
+        const t=(l+r)/2,a=F(t);return a.normal?{t,...a}:null;
+      }
+      const roots=fields.map(root);if(roots.some(v=>!v)){skipped++;continue;}
+      accepted++;const r4=roots[0];
+      for(let i=1;i<3;i++){
+        const n=i===1?6:8,v=roots[i],s=stats[n],depth=Math.abs(v.t-r4.t);
+        s.maxDepth=Math.max(s.maxDepth,depth);s.maxDepthPixels100=Math.max(s.maxDepthPixels100,depth/pixel100);
+        s.maxNormal=Math.max(s.maxNormal,norm(sub(v.normal,r4.normal)));
+        s.maxTail=Math.max(s.maxTail,Math.abs(fields[i](r4.t).value-r4.value));
+      }
+    }
+    assert.ok(accepted>=20,base.ids[j]+" coverage "+accepted);
+    assert.ok(stats[6].maxDepth>1e-7&&stats[8].maxDepth>1e-7,base.ids[j]+" nonzero extension");
+    parts.push({id:base.ids[j],accepted,skipped,stats,tail6:tailBound(6),tail8:tailBound(8)});
+  }
+  assert.equal(parts.length,4);assert.equal(await sha256(admitted.text),admitted.digest);
+  console.log("STUDIO_A8D_EXTENDED_OCTAVE_RESEARCH",JSON.stringify({digest:admitted.digest,parts,checked,maxLattice32,pixel100,
+    domain:{n4:640*32*2**3,n6:640*32*2**5,n8:640*32*2**7},seedPrefix:true}));
+});
